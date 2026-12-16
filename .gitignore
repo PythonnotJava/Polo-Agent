@@ -1,0 +1,42 @@
+# ── 构建产物 ──────────────────────────────────────────────
+# 前端产物（vite build 输出，被 go:embed 打进 exe；源码在 web/src）
+web/dist/
+cmd/polo/cli/webdist/
+
+# 图标资源（tools/iconres 从 assets/icon.ico 生成）
+*.syso
+
+# Go 编译产物
+*.exe
+*.test
+*.out
+*.dll
+*.so
+*.dylib
+release/
+
+# ── 依赖 ────────────────────────────────────────────────
+node_modules/
+
+# ── 工作区/运行时数据（.agent 由程序打开工作区时自动创建）──────
+.agent/
+*.db
+*.db-shm
+*.db-wal
+lock
+
+# ── 编辑器 / 系统 ─────────────────────────────────────────
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ── 工具壳临时目录 ────────────────────────────────────────
+.toolshell/
+
+# ── 其它 ────────────────────────────────────────────────
+*.log
+.polo-*

@@ -1,0 +1,726 @@
+/* Polo Agent — 复古怀旧风设计 token（§11.1）
+   必须：纸张质感、角花、衬线字体、大写 + 字距、暖褐阴影
+   禁止：渐变、霓虹、毛玻璃、圆角、纯白、font-sans、发光阴影            */
+
+:root {
+  /* 主色（文字 / 边框） */
+  --rv-ink: #8b4513;
+  /* 背景（羊皮纸） */
+  --rv-paper: #f5e6d3;
+  /* 悬停氧化背景 / 加深文字 */
+  --rv-oxidize: #eedbc2;
+  --rv-ink-deep: #5c2e0a;
+  /* 强调 1（锈红，仅错误 / 反驳 / 危险） */
+  --rv-danger: #c94c4c;
+  /* 强调 2（森林绿，仅成功 / 已加载） */
+  --rv-ok: #2e4a3f;
+  /* 强调 3（次级面板 / 标签底） */
+  --rv-panel: #d4a373;
+  /* 强调 4（警告） */
+  --rv-warn: #816904;
+
+  /* 边框：2px 或 4px 实线 */
+  --rv-bw: 2px;
+  --rv-bw-thick: 4px;
+  --rv-radius: 0px;
+
+  /* 字体 */
+  --rv-serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", SimSun, serif;
+  --rv-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+
+  /* 阴影：只用暖褐低透明 */
+  --rv-shadow: 0 2px 4px rgba(139, 69, 19, 0.1);
+
+  /* 动效：Slow Passage 700ms ease-in-out（最短不低于 200ms） */
+  --rv-t: 700ms ease-in-out;
+  --rv-t-fast: 200ms ease-in-out;
+
+  /* 边框色单独一个变量：retro 里它等于墨色，terminal 里它是 #1F2937 */
+  --rv-border: var(--rv-ink);
+
+  /* 滚动条（跟主题走；retro = 暖褐，terminal = 深灰 + 绿滑块） */
+  --rv-scroll-track: var(--rv-oxidize);
+  --rv-scroll-thumb: var(--rv-panel);
+  --rv-scroll-thumb-hover: var(--rv-ink);
+  --rv-scroll-size: 12px;
+}
+
+* { box-sizing: border-box; }
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background: var(--rv-paper);
+  color: var(--rv-ink);
+  font-family: var(--rv-serif);
+  font-size: 15px;
+  line-height: 1.6;
+  /* 纸张质感：SVG feTurbulence 噪点，opacity .08 */
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.08'/%3E%3C/svg%3E");
+}
+
+/* 动效一：Antique Stillness —— 零 scale / translate，纸不会浮起来 */
+/* 动效二：Ink & Oxidation —— hover 是背景变深、文字变深，不是换色    */
+/* 动效三：Slow Passage —— 700ms ease-in-out（最短 200ms）            */
+/* 动效四：Corner Reveal —— 角花 opacity .3 → 1，700ms               */
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}
+
+/* ---- 排版 ---- */
+
+.rv-label {
+  text-transform: uppercase;
+  letter-spacing: 0.2em;
+  font-size: 11px;
+  color: var(--rv-ink);
+}
+
+.rv-mono { font-family: var(--rv-mono); font-size: 12.5px; }
+
+.rv-title {
+  font-family: var(--rv-serif);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  margin: 0;
+}
+
+/* ---- 边框与面板 ---- */
+
+.rv-box {
+  border: var(--rv-bw) solid var(--rv-border);
+  background: var(--rv-paper);
+  border-radius: var(--rv-radius);
+}
+
+.rv-box-thick {
+  border: var(--rv-bw-thick) double var(--rv-border);
+  border-radius: var(--rv-radius);
+}
+
+.rv-divider {
+  height: 0;
+  border: 0;
+  border-top: var(--rv-bw) solid var(--rv-border);
+  margin: 12px 0;
+  opacity: 0.5;
+}
+
+/* 角花（Corner Reveal：opacity .3 → 1，700ms） */
+.rv-corner-frame { position: relative; }
+.rv-corner-frame::before,
+.rv-corner-frame::after {
+  content: "❦";
+  position: absolute;
+  font-size: 12px;
+  color: var(--rv-ink);
+  opacity: 0.3;
+  transition: opacity var(--rv-t);
+  pointer-events: none;
+}
+.rv-corner-frame::before { top: 2px; left: 6px; }
+.rv-corner-frame::after { bottom: 2px; right: 6px; }
+.rv-corner-frame:hover::before,
+.rv-corner-frame:hover::after { opacity: 1; }
+
+/* ---- 按钮 ---- */
+
+.rv-btn {
+  font-family: var(--rv-serif);
+  font-size: 13px;
+  color: var(--rv-ink);
+  background: var(--rv-paper);
+  border: var(--rv-bw) solid var(--rv-border);
+  border-radius: var(--rv-radius);
+  padding: 6px 12px;
+  cursor: pointer;
+  transition: background-color var(--rv-t), color var(--rv-t), border-color var(--rv-t);
+  text-transform: uppercase;
+  letter-spacing: 0.16em;
+}
+.rv-btn:hover:not(:disabled) {
+  background: var(--rv-oxidize);
+  color: var(--rv-ink-deep);
+}
+.rv-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.rv-btn:focus-visible { outline: 2px solid var(--rv-ink-deep); outline-offset: 2px; }
+
+.rv-btn-thick { border-width: var(--rv-bw-thick); border-style: double; }
+
+.rv-btn-danger { border-color: var(--rv-danger); color: var(--rv-danger); }
+.rv-btn-danger:hover:not(:disabled) { background: var(--rv-oxidize); color: var(--rv-ink-deep); }
+
+.rv-btn-ok { border-color: var(--rv-ok); color: var(--rv-ok); }
+.rv-btn-ok:hover:not(:disabled) { background: var(--rv-oxidize); color: var(--rv-ink-deep); }
+
+/* ---- 标签 ---- */
+
+.rv-tag {
+  display: inline-block;
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.2em;
+  padding: 2px 7px;
+  border: var(--rv-bw) solid var(--rv-border);
+  background: var(--rv-panel);
+  color: var(--rv-ink-deep);
+  border-radius: var(--rv-radius);
+  transition: opacity var(--rv-t), background-color var(--rv-t);
+}
+
+.rv-tag-soft { background: var(--rv-oxidize); }
+.rv-tag-danger { border-color: var(--rv-danger); color: var(--rv-danger); background: var(--rv-paper); }
+.rv-tag-ok { border-color: var(--rv-ok); color: var(--rv-ok); background: var(--rv-paper); }
+.rv-tag-warn { border-color: var(--rv-warn); color: var(--rv-warn); background: var(--rv-paper); }
+
+/* ---- 布局 ---- */
+
+.rv-app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.rv-topbar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 16px;
+  border-bottom: var(--rv-bw-thick) solid var(--rv-border);
+  background: var(--rv-paper);
+}
+
+.rv-seal-logo {
+  width: 30px;
+  height: 30px;
+  border: var(--rv-bw) solid var(--rv-border);
+  image-rendering: auto;
+  flex-shrink: 0;
+}
+
+.rv-seal {
+  font-family: var(--rv-serif);
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  color: var(--rv-ink-deep);
+  border: var(--rv-bw-thick) double var(--rv-border);
+  padding: 3px 12px;
+  border-radius: var(--rv-radius);
+}
+
+.rv-runstrip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 16px;
+  border-bottom: var(--rv-bw) solid var(--rv-border);
+  background: var(--rv-oxidize);
+  overflow-x: auto;
+  flex-wrap: wrap;
+}
+
+.rv-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  border: var(--rv-bw) solid var(--rv-border);
+  background: var(--rv-paper);
+  padding: 3px 9px;
+  border-radius: var(--rv-radius);
+  cursor: pointer;
+  transition: background-color var(--rv-t), color var(--rv-t);
+  font-family: var(--rv-mono);
+  white-space: nowrap;
+}
+.rv-chip:hover { background: var(--rv-oxidize); color: var(--rv-ink-deep); }
+.rv-chip-active { border-color: var(--rv-ink-deep); background: var(--rv-oxidize); }
+
+.rv-dot {
+  width: 8px; height: 8px;
+  border: 1px solid var(--rv-border);
+  background: var(--rv-ok);
+  border-radius: 0;
+}
+.rv-dot-wait { background: var(--rv-warn); }
+.rv-dot-done { background: var(--rv-ink); }
+.rv-dot-err { background: var(--rv-danger); }
+
+.rv-main {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.rv-left {
+  width: 280px;
+  border-right: var(--rv-bw) solid var(--rv-border);
+  overflow-y: auto;
+  padding: 12px;
+  flex-shrink: 0;
+}
+
+.rv-center {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.rv-right {
+  width: 300px;
+  border-left: var(--rv-bw) solid var(--rv-border);
+  overflow-y: auto;
+  padding: 12px;
+  flex-shrink: 0;
+}
+.rv-right-collapsed { width: 34px; padding: 6px; overflow: hidden; }
+
+.rv-feed {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+
+.rv-composer {
+  border-top: var(--rv-bw) solid var(--rv-border);
+  padding: 10px 12px;
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+  background: var(--rv-paper);
+  position: relative;
+}
+
+/* 输入框上沿的拖拽句柄：一条横线 + 中间小握把，往上拖变高 */
+.rv-resize-handle {
+  position: absolute;
+  top: -3px;
+  left: 0;
+  right: 0;
+  height: 10px;
+  cursor: ns-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 2;
+  transition: background-color var(--rv-t);
+}
+
+.rv-resize-handle:hover { background: var(--rv-oxidize); }
+
+.rv-resize-grip {
+  width: 44px;
+  height: 3px;
+  border-top: var(--rv-bw) solid var(--rv-border);
+  border-bottom: var(--rv-bw) solid var(--rv-border);
+  opacity: 0.55;
+  transition: opacity var(--rv-t), width var(--rv-t);
+}
+
+.rv-resize-handle:hover .rv-resize-grip { opacity: 1; width: 64px; }
+
+.rv-input {
+  flex: 1;
+  font-family: var(--rv-serif);
+  font-size: 14px;
+  color: var(--rv-ink-deep);
+  background: var(--rv-paper);
+  border: var(--rv-bw) solid var(--rv-border);
+  border-radius: var(--rv-radius);
+  padding: 8px 10px;
+  resize: none;          /* 用上面的自定义句柄，不用原生的（WebView2 里原生句柄基本看不见） */
+  min-height: 84px;      /* 默认抬高：一眼能写两三行 */
+  max-height: 520px;
+  outline: none;
+  line-height: 1.6;
+  transition: border-color var(--rv-t), background-color var(--rv-t);
+}
+.rv-input:focus { border-color: var(--rv-ink-deep); background: var(--rv-oxidize); }
+.rv-input::placeholder { color: var(--rv-ink); opacity: 0.55; }
+
+/* ---- 消息与卡片 ---- */
+
+.rv-msg { border: var(--rv-bw) solid var(--rv-border); padding: 10px 12px; background: var(--rv-paper); }
+.rv-msg-user { border-left: var(--rv-bw-thick) solid var(--rv-border); background: var(--rv-oxidize); }
+.rv-msg-assistant { border-left: var(--rv-bw-thick) solid var(--rv-ok); }
+.rv-msg-role { margin-bottom: 6px; }
+.rv-msg-body { white-space: pre-wrap; word-break: break-word; }
+
+.rv-card { border: var(--rv-bw) solid var(--rv-border); background: var(--rv-paper); padding: 10px 12px; }
+.rv-card-danger { border-color: var(--rv-danger); border-width: var(--rv-bw-thick); }
+.rv-card-warn { border-color: var(--rv-warn); }
+.rv-card-ok { border-color: var(--rv-ok); }
+.rv-card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+
+.rv-option {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: var(--rv-bw) solid var(--rv-border);
+  background: var(--rv-paper);
+  color: var(--rv-ink);
+  padding: 7px 10px;
+  margin-top: 6px;
+  cursor: pointer;
+  font-family: var(--rv-serif);
+  font-size: 13.5px;
+  border-radius: var(--rv-radius);
+  transition: background-color var(--rv-t), color var(--rv-t);
+}
+.rv-option:hover { background: var(--rv-oxidize); color: var(--rv-ink-deep); }
+.rv-option-effect { display: block; font-size: 11.5px; opacity: 0.75; font-family: var(--rv-mono); }
+.rv-option-picked { background: var(--rv-panel); color: var(--rv-ink-deep); }
+
+.rv-tool {
+  border: var(--rv-bw) solid var(--rv-border);
+  background: var(--rv-oxidize);
+  padding: 6px 10px;
+  font-family: var(--rv-mono);
+  font-size: 12px;
+}
+.rv-tool-head { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.rv-tool-body { margin-top: 6px; white-space: pre-wrap; max-height: 240px; overflow: auto; }
+
+.rv-phase {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.rv-phase-step {
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  border: var(--rv-bw) solid var(--rv-border);
+  padding: 1px 5px;
+  opacity: 0.35;
+  transition: opacity var(--rv-t), background-color var(--rv-t);
+}
+.rv-phase-step-on { opacity: 1; background: var(--rv-panel); color: var(--rv-ink-deep); }
+
+.rv-route-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.16em;
+  border: var(--rv-bw) solid var(--rv-border);
+  background: var(--rv-panel);
+  color: var(--rv-ink-deep);
+  padding: 1px 6px;
+  cursor: pointer;
+  transition: background-color var(--rv-t);
+}
+.rv-route-tag:hover { background: var(--rv-oxidize); }
+
+.rv-scroll-list { display: flex; flex-direction: column; gap: 6px; }
+.rv-item {
+  border: var(--rv-bw) solid var(--rv-border);
+  padding: 6px 8px;
+  font-size: 12.5px;
+  background: var(--rv-paper);
+  transition: background-color var(--rv-t);
+  cursor: pointer;
+}
+.rv-item:hover { background: var(--rv-oxidize); color: var(--rv-ink-deep); }
+.rv-item-active { border-color: var(--rv-ink-deep); background: var(--rv-oxidize); }
+
+.rv-row { display: flex; align-items: center; gap: 8px; }
+.rv-grow { flex: 1; min-width: 0; }
+.rv-truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rv-dim { opacity: 0.7; }
+.rv-small { font-size: 12px; }
+
+.rv-modal-mask {
+  position: fixed;
+  inset: 0;
+  background: var(--rv-oxidize);
+  opacity: 0.96;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 50;
+}
+.rv-modal { width: 560px; max-width: 92vw; max-height: 84vh; overflow: auto; padding: 16px; background: var(--rv-paper); border: var(--rv-bw-thick) double var(--rv-border); }
+
+.rv-kv { display: grid; grid-template-columns: 92px 1fr; gap: 4px 8px; font-size: 12.5px; }
+.rv-kv dt { opacity: 0.7; }
+.rv-kv dd { margin: 0; word-break: break-word; }
+
+.rv-steer-mark {
+  border-top: var(--rv-bw) solid var(--rv-ink-deep);
+  border-bottom: var(--rv-bw) solid var(--rv-ink-deep);
+  padding: 6px 8px;
+  background: var(--rv-oxidize);
+  font-size: 12.5px;
+}
+
+.rv-empty { opacity: 0.6; font-size: 13px; padding: 8px 0; }
+
+
+/* ══════════════════════════════════════════════════════════════════════════
+   滚动条（两套主题共用一份规则，颜色靠 --rv-scroll-* 变量切换）
+   retro     : 轨道 #eedbc2 暖褐 / 滑块 #d4a373 棕 / hover #8b4513 墨
+   terminal  : 轨道 #0D141B 深灰 / 滑块 #1F2937 / hover #4AF626 绿
+   ══════════════════════════════════════════════════════════════════════════ */
+
+/* 标准属性（Firefox / 新版 Chromium 都认） */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--rv-scroll-thumb) var(--rv-scroll-track);
+}
+
+/* WebKit（WebView2 / Chromium 走这套，能画得更细） */
+::-webkit-scrollbar {
+  width: var(--rv-scroll-size);
+  height: var(--rv-scroll-size);
+}
+
+::-webkit-scrollbar-track {
+  background: var(--rv-scroll-track);
+  border-left: var(--rv-bw) solid var(--rv-border);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--rv-scroll-thumb);
+  border: var(--rv-bw) solid var(--rv-border);
+  border-radius: var(--rv-radius);
+  transition: background-color var(--rv-t-fast);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--rv-scroll-thumb-hover);
+}
+
+/* 右下角两块滚动条交汇处 */
+::-webkit-scrollbar-corner {
+  background: var(--rv-scroll-track);
+}
+
+/* 横向滚动条（台账条）与纵向略有不同：只在上/下加边框 */
+::-webkit-scrollbar-track:horizontal {
+  border-left: 0;
+  border-top: var(--rv-bw) solid var(--rv-border);
+}
+
+/* 滚动条两端的箭头按钮：底色跟轨道一致，别出现系统默认的白块 */
+::-webkit-scrollbar-button {
+  background: var(--rv-scroll-track);
+  height: 0;
+  width: 0;
+}
+
+/* ── 主题化弹窗（替代原生 prompt / confirm / alert） ──
+   全是 rv-* 变量驱动的普通控件，retro 与 terminal 两套配色都自动生效。 */
+
+.rv-dialog {
+  width: 520px;
+  max-width: 92vw;
+  max-height: 80vh;
+  overflow: auto;
+}
+
+.rv-dialog-body {
+  font-size: 13.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin: 4px 0 2px;
+}
+
+/* 弹窗里的输入框：单行、高度固定（跟 composer 那个多行输入区分开） */
+.rv-dialog-input {
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  margin-top: 10px;
+  padding: 7px 9px;
+  font-family: var(--rv-serif);
+  font-size: 13.5px;
+  line-height: 1.5;
+  resize: none;
+}
+
+.rv-dialog-suggest {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+  max-height: 150px;
+  overflow: auto;
+}
+
+.rv-dialog-suggest-item {
+  width: 100%;
+  text-align: left;
+  margin-top: 0;
+  padding: 5px 9px;
+  font-family: var(--rv-mono);
+  font-size: 12px;
+  border: var(--rv-bw) solid var(--rv-border);
+  background: var(--rv-paper);
+  color: var(--rv-ink);
+  cursor: pointer;
+  border-radius: var(--rv-radius);
+  transition: background-color var(--rv-t), color var(--rv-t);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rv-dialog-suggest-item:hover {
+  background: var(--rv-oxidize);
+  color: var(--rv-ink-deep);
+}
+
+.rv-dialog-actions {
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+/* ── 自绘目录选择器（kind='dir' 的弹窗） ──
+   全部走 rv-* 变量，所以 retro / terminal 两套主题自动换肤。 */
+
+.rv-dialog-dir {
+  width: 620px;
+}
+
+.rv-dirpick {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rv-dirpick-bar {
+  gap: 6px;
+}
+
+.rv-dirpick-prompt {
+  font-family: var(--rv-mono);
+  font-size: 14px;
+  color: var(--rv-ink);
+  flex-shrink: 0;
+}
+
+.rv-dirpick-path {
+  flex: 1;
+  min-width: 0;
+  height: auto;
+  min-height: 0;
+  padding: 6px 8px;
+  font-family: var(--rv-mono);
+  font-size: 12.5px;
+  line-height: 1.4;
+  resize: none;
+}
+
+.rv-dirpick-drives {
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.rv-dirpick-list {
+  max-height: 240px;
+  overflow-y: auto;
+  border: var(--rv-bw) solid var(--rv-border);
+  background: var(--rv-paper);
+  padding: 4px;
+  gap: 2px;
+}
+
+.rv-dirpick-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  border-bottom: var(--rv-bw) solid transparent;
+  padding: 4px 6px;
+  font-family: var(--rv-mono);
+  font-size: 12.5px;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color var(--rv-t-fast), color var(--rv-t-fast);
+}
+
+.rv-dirpick-item:hover {
+  background: var(--rv-oxidize);
+  color: var(--rv-ink-deep);
+}
+
+.rv-dirpick-icon {
+  opacity: 0.7;
+  flex-shrink: 0;
+}
+
+.rv-dirpick-foot {
+  display: flex;
+  align-items: center;
+  min-height: 18px;
+}
+
+.rv-dirpick-err {
+  color: var(--rv-danger);
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   主题二：Developer Terminal（终端风）
+   参考 https://luckymaomi.github.io/ui/styles/developer-terminal/
+
+   ★ 只换配色与字体，不动控件 ★
+   所有布局 / 边框粗细 / 圆角 / 间距 / hover 行为 / 结构 全部沿用 retro 那一套，
+   这里只重指 --rv-* 变量（颜色 + 字体）。要改成"换皮肤不改骨架"。
+
+   色板（5 色）：
+     #4AF626 终端绿（主文字）  #8BE9FD 青（成功/信息）
+     #FF79C6 洋红（警告）      #FFB86C 橙（错误/反驳）
+     #6272A4 灰紫（次要文字）
+   底色 #0A0E12 / 面板 #0D141B / 边框 #1F2937
+   ══════════════════════════════════════════════════════════════════════════ */
+
+[data-theme='terminal'] {
+  /* —— 主色 —— */
+  --rv-ink: #4AF626;        /* 主文字 / 边框强调（终端绿） */
+  --rv-ink-deep: #4AF626;   /* hover 加深（终端里同色，靠底色区分） */
+
+  /* —— 底色 —— */
+  --rv-paper: #0A0E12;      /* 主背景（不纯黑） */
+  --rv-oxidize: #0D141B;    /* 面板 / hover 底 */
+  --rv-panel: #1F2937;      /* 标签底 / 点缀 */
+  --rv-border: #1F2937;     /* 边框 */
+
+  /* —— 语义色 —— */
+  --rv-ok: #8BE9FD;         /* 成功 / 信息（青） */
+  --rv-warn: #FF79C6;       /* 警告（洋红） */
+  --rv-danger: #FFB86C;     /* 错误 / 反驳（橙） */
+
+  /* —— 字体：全等宽（唯一的"非颜色"改动） —— */
+  --rv-serif: var(--rv-mono);
+
+  /* —— 滚动条（跟主题走：深灰轨道 + 绿滑块） —— */
+  --rv-scroll-track: #0D141B;
+  --rv-scroll-thumb: #1F2937;
+  --rv-scroll-thumb-hover: #4AF626;
+}
+
+/* 次要文字（.rv-label / .rv-dim 这些）在终端风里用灰紫，别整屏都是亮绿 */
+[data-theme='terminal'] .rv-label,
+[data-theme='terminal'] .rv-dim {
+  color: #6272A4;
+}

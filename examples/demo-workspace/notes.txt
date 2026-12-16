@@ -1,0 +1,4 @@
+Polo Agent 演示工作区。
+
+- notes.txt：随便一个文本文件
+- todo.md：待办

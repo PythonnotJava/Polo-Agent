@@ -1,0 +1,595 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"polo-agent/internal/agent"
+	"polo-agent/internal/protocol"
+	"polo-agent/internal/store"
+	"polo-agent/internal/tools"
+	"polo-agent/internal/watch"
+)
+
+// ---- 写租约（§5.7）----
+
+// acquireLease 申请 path lease。同一路径同一时刻只允许一个 Run 写。
+func (e *Engine) acquireLease(runID, rel string) (func(), string, bool) {
+	key := strings.ToLower(filepath.ToSlash(filepath.Clean(rel)))
+	e.leaseMu.Lock()
+	defer e.leaseMu.Unlock()
+	if owner, ok := e.leases[key]; ok {
+		if owner == runID {
+			// 同一 Run 可重入：不释放别人的
+			return func() {}, owner, true
+		}
+		return nil, owner, false
+	}
+	e.leases[key] = runID
+	e.emit(protocol.LaneTask, runID, protocol.EvLeaseAcquired, map[string]any{
+		"path": key, "runId": runID,
+	})
+	var released bool
+	return func() {
+		e.leaseMu.Lock()
+		defer e.leaseMu.Unlock()
+		if released {
+			return
+		}
+		released = true
+		if e.leases[key] == runID {
+			delete(e.leases, key)
+			e.emit(protocol.LaneTask, runID, protocol.EvLeaseReleased, map[string]any{
+				"path": key, "runId": runID,
+			})
+		}
+	}, runID, true
+}
+
+// acquireShell 申请工作区级 shell 互斥锁。
+func (e *Engine) acquireShell(runID string) (func(), string, bool) {
+	e.leaseMu.Lock()
+	defer e.leaseMu.Unlock()
+	if e.shellOwner != "" && e.shellOwner != runID {
+		return nil, e.shellOwner, false
+	}
+	e.shellOwner = runID
+	return func() {
+		e.leaseMu.Lock()
+		defer e.leaseMu.Unlock()
+		if e.shellOwner == runID {
+			e.shellOwner = ""
+		}
+	}, runID, true
+}
+
+// LeaseSnapshot 返回当前租约（调试 / UI）。
+func (e *Engine) LeaseSnapshot() map[string]string {
+	e.leaseMu.Lock()
+	defer e.leaseMu.Unlock()
+	out := map[string]string{}
+	for k, v := range e.leases {
+		out[k] = v
+	}
+	return out
+}
+
+// ---- 审批 ----
+
+// requestApproval 发审批卡，阻塞到用户回应。
+func (e *Engine) requestApproval(ctx context.Context, role protocol.Role, runID, callID, tool string, args map[string]any, spec tools.Spec, isMCP bool, mcpReadOnly bool) (agent.ApprovalOutcome, error) {
+	id := newID("ap")
+	// 本会话该类工具已放行（always）
+	if e.approvalAlwaysAllowed(tool) {
+		return agent.ApprovalOutcome{Decision: "approve", ID: id}, nil
+	}
+	// 「仍然我的」= 对该 actionHash 的审批同意（§4.3）
+	ah := actionHashOfCall(tool, args)
+	if e.consumeGrant(runID, ah) {
+		return agent.ApprovalOutcome{Decision: "approve", ID: id}, nil
+	}
+
+	argsJSON, _ := json.Marshal(args)
+	_ = e.st.AddApproval(store.ApprovalRow{
+		ID: id, SessionID: e.SessionID(), RunID: runID, CallID: callID,
+		Tool: tool, ArgsJSON: string(argsJSON), Status: "pending",
+	})
+
+	ch := make(chan agent.ApprovalOutcome, 1)
+	e.pendMu.Lock()
+	e.approvals[id] = ch
+	e.pendMu.Unlock()
+	defer func() {
+		e.pendMu.Lock()
+		delete(e.approvals, id)
+		e.pendMu.Unlock()
+	}()
+
+	diff := ""
+	if tool == "fs_write" {
+		diff = e.diffPreview(args)
+	}
+	e.emit(protocol.LaneTask, runID, protocol.EvApprovalRequested, map[string]any{
+		"approvalId": id, "callId": callID, "tool": tool, "args": args,
+		"diff": diff, "runId": runID, "irreversible": isIrreversible(tool, args, e),
+	})
+	// 阻塞等待
+	select {
+	case out := <-ch:
+		e.emit(protocol.LaneTask, runID, protocol.EvApprovalResolved, map[string]any{
+			"approvalId": id, "decision": out.Decision,
+		})
+		_ = e.st.ResolveApproval(id, out.Decision)
+		if out.Decision == "always" {
+			e.markApprovalAlways(tool)
+		}
+		return out, nil
+	case <-ctx.Done():
+		_ = e.st.ResolveApproval(id, "cancelled")
+		return agent.ApprovalOutcome{}, ctx.Err()
+	}
+}
+
+// ResolveApproval 由 UI 命令调用。
+func (e *Engine) ResolveApproval(id, decision string) error {
+	e.pendMu.Lock()
+	ch := e.approvals[id]
+	e.pendMu.Unlock()
+	if ch == nil {
+		return fmt.Errorf("没有待决的审批: %s", id)
+	}
+	select {
+	case ch <- agent.ApprovalOutcome{Decision: decision, ID: id}:
+		return nil
+	default:
+		return fmt.Errorf("审批 %s 已处理", id)
+	}
+}
+
+func (e *Engine) approvalAlwaysAllowed(tool string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.alwaysAllowed != nil && e.alwaysAllowed[tool]
+}
+
+func (e *Engine) markApprovalAlways(tool string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.alwaysAllowed == nil {
+		e.alwaysAllowed = map[string]bool{}
+	}
+	e.alwaysAllowed[tool] = true
+}
+
+// isIrreversible 判断这次调用是否属于不可逆清单（auto 也绕不过）。
+func isIrreversible(tool string, args map[string]any, e *Engine) bool {
+	switch tool {
+	case "fs_delete", "shell_exec", "shell_exec_background":
+		return true
+	case "fs_write":
+		if p, ok := args["path"].(string); ok && e.pathExists(p) {
+			return true
+		}
+	}
+	if strings.HasPrefix(tool, "mcp__") {
+		return !e.mcpReadOnly(tool)
+	}
+	return false
+}
+
+// diffPreview 给 fs_write 生成简单 diff 预览。
+func (e *Engine) diffPreview(args map[string]any) string {
+	rel, _ := args["path"].(string)
+	newContent, _ := args["content"].(string)
+	abs, err := e.ws.Resolve(rel)
+	if err != nil {
+		return "(路径被拒绝)"
+	}
+	old := ""
+	if raw, err := readFile(abs); err == nil {
+		old = string(raw)
+	}
+	if old == "" {
+		return fmt.Sprintf("新文件 %s（%d 字节）\n%s", rel, len(newContent), head(newContent, 600))
+	}
+	return fmt.Sprintf("覆盖 %s\n--- 原内容（%d 字节）---\n%s\n+++ 新内容（%d 字节）+++\n%s",
+		rel, len(old), head(old, 400), len(newContent), head(newContent, 400))
+}
+
+// ---- 反问卡 ----
+
+func (e *Engine) askUser(ctx context.Context, role protocol.Role, runID string, c agent.Clarification) (agent.ClarifyAnswer, error) {
+	id := newID("q")
+	c.ID = id
+	optsJSON, _ := json.Marshal(c.Options)
+	_ = e.st.AddClarification(store.ClarificationRow{
+		ID: id, SessionID: e.SessionID(), RunID: runID,
+		Question: c.Question, Understanding: c.Understanding,
+		OptionsJSON: string(optsJSON), DefaultID: c.Default,
+		Blocking: c.Blocking, Status: "open",
+	})
+
+	// 先把待决通道挂上，再发事件（避免 UI 立刻回答时的竞态）
+	var ch chan agent.ClarifyAnswer
+	if c.Blocking {
+		ch = make(chan agent.ClarifyAnswer, 1)
+		e.pendMu.Lock()
+		e.clarifies[id] = ch
+		e.pendMu.Unlock()
+	}
+	// 标记 Run 进入 awaiting_user（只暂停这一个 Run）
+	if rc := e.runCtx(runID); rc != nil {
+		e.setRunWaiting(rc, "clarification", id)
+	}
+	e.emit(protocol.LaneTask, runID, protocol.EvClarificationAsked, map[string]any{
+		"clarificationId": id, "question": c.Question, "understanding": c.Understanding,
+		"options": c.Options, "default": c.Default, "blocking": c.Blocking, "runId": runID,
+	})
+	e.emit(protocol.LaneTask, runID, protocol.EvPhaseChanged, map[string]any{
+		"runId": runID, "phase": string(protocol.PhaseClarifying),
+	})
+
+	if !c.Blocking {
+		// 非阻塞：按默认假设继续，同时把卡片标成已处理（否则 DB 里永远是 open）
+		def := c.Default
+		if def == "" && len(c.Options) > 0 {
+			def = c.Options[0].ID
+		}
+		_ = e.st.AnswerClarification(id, def, "(未阻塞：按默认假设继续)")
+		e.emit(protocol.LaneTask, runID, protocol.EvClarificationDone, map[string]any{
+			"clarificationId": id, "optionId": def, "text": "未阻塞：按默认假设继续",
+		})
+		if rc := e.runCtx(runID); rc != nil {
+			e.clearRunWaiting(rc)
+		}
+		return agent.ClarifyAnswer{OptionID: def}, nil
+	}
+
+	defer func() {
+		e.pendMu.Lock()
+		delete(e.clarifies, id)
+		e.pendMu.Unlock()
+	}()
+
+	select {
+	case ans := <-ch:
+		_ = e.st.AnswerClarification(id, ans.OptionID, ans.Text)
+		if rc := e.runCtx(runID); rc != nil {
+			e.clearRunWaiting(rc)
+		}
+		e.emit(protocol.LaneTask, runID, protocol.EvClarificationDone, map[string]any{
+			"clarificationId": id, "optionId": ans.OptionID, "text": ans.Text,
+		})
+		e.emit(protocol.LaneTask, runID, protocol.EvPhaseChanged, map[string]any{
+			"runId": runID, "phase": string(protocol.PhaseActing),
+		})
+		return ans, nil
+	case <-ctx.Done():
+		_ = e.st.AnswerClarification(id, "", "")
+		return agent.ClarifyAnswer{}, ctx.Err()
+	}
+}
+
+// AnswerClarification 由 UI 命令调用：不重新路由、不重跑 self_check。
+func (e *Engine) AnswerClarification(id, optionID, text string) error {
+	e.pendMu.Lock()
+	ch := e.clarifies[id]
+	e.pendMu.Unlock()
+	if ch == nil {
+		return fmt.Errorf("没有待决的提问卡: %s", id)
+	}
+	select {
+	case ch <- agent.ClarifyAnswer{OptionID: optionID, Text: text}:
+		return nil
+	default:
+		return fmt.Errorf("提问卡 %s 已处理", id)
+	}
+}
+
+// ---- 反驳卡 ----
+
+func (e *Engine) raiseObjection(ctx context.Context, role protocol.Role, runID string, o agent.Objection) (string, error) {
+	id := newID("ob")
+	o.ID = id
+	// Go 侧校验 evidence 里的 路径:行号 是否真的存在
+	o.Unverified = !e.verifyEvidence(o.Evidence)
+	payload, _ := json.Marshal(o)
+	_ = e.st.AddObjection(store.ObjectionRow{
+		ID: id, SessionID: e.SessionID(), RunID: runID,
+		Stance: o.Stance, ActionHash: o.ActionHash, Payload: string(payload), Status: "open",
+	})
+	var ch chan string
+	if o.Stance == "block" {
+		ch = make(chan string, 1)
+		e.pendMu.Lock()
+		e.objections[id] = ch
+		e.pendMu.Unlock()
+	}
+	if rc := e.runCtx(runID); rc != nil && o.Stance == "block" {
+		e.setRunWaiting(rc, "objection", id)
+	}
+	e.emit(protocol.LaneTask, runID, protocol.EvObjectionRaised, map[string]any{
+		"objectionId": id, "stance": o.Stance, "goal": o.Goal, "problem": o.Problem,
+		"evidence": o.Evidence, "consequences": o.Consequences, "alternative": o.Alternative,
+		"question": o.Question, "actionHash": o.ActionHash, "unverified": o.Unverified, "runId": runID,
+	})
+	if o.Stance != "block" {
+		return "warn", nil
+	}
+	e.emit(protocol.LaneTask, runID, protocol.EvPhaseChanged, map[string]any{
+		"runId": runID, "phase": string(protocol.PhaseObjecting),
+	})
+
+	defer func() {
+		e.pendMu.Lock()
+		delete(e.objections, id)
+		e.pendMu.Unlock()
+	}()
+
+	select {
+	case choice := <-ch:
+		_ = e.st.ResolveObjection(id, choice)
+		if rc := e.runCtx(runID); rc != nil {
+			e.clearRunWaiting(rc)
+		}
+		e.emit(protocol.LaneTask, runID, protocol.EvObjectionResolved, map[string]any{
+			"objectionId": id, "choice": choice,
+		})
+		e.emit(protocol.LaneTask, runID, protocol.EvPhaseChanged, map[string]any{
+			"runId": runID, "phase": string(protocol.PhaseActing),
+		})
+		return choice, nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+// ResolveObjection 由 UI 命令调用（accept | override）。
+func (e *Engine) ResolveObjection(id, choice string) error {
+	e.pendMu.Lock()
+	ch := e.objections[id]
+	e.pendMu.Unlock()
+	if ch == nil {
+		return fmt.Errorf("没有待决的异议卡: %s", id)
+	}
+	select {
+	case ch <- choice:
+		return nil
+	default:
+		return fmt.Errorf("异议卡 %s 已处理", id)
+	}
+}
+
+// verifyEvidence 校验 evidence 里的 路径:行号 是否存在。
+// 规则：含 `path:line` 形式就检查文件存在且行数覆盖该行；纯命令输出/描述性证据不校验。
+func (e *Engine) verifyEvidence(evidence []string) bool {
+	ok := true
+	for _, ev := range evidence {
+		path, line, hasLine := splitPathLine(ev)
+		if path == "" {
+			continue
+		}
+		abs, err := e.ws.Resolve(path)
+		if err != nil {
+			// 也允许是绝对路径
+			abs = path
+		}
+		raw, err := readFile(abs)
+		if err != nil {
+			ok = false
+			continue
+		}
+		if hasLine && line > 0 {
+			n := strings.Count(string(raw), "\n") + 1
+			if line > n {
+				ok = false
+			}
+		}
+	}
+	return ok
+}
+
+// splitPathLine 从 "internal/store/store.go:41" 里拆出路径与行号。
+func splitPathLine(s string) (path string, line int, hasLine bool) {
+	s = strings.TrimSpace(s)
+	// 去掉括号说明
+	if i := strings.IndexAny(s, " （("); i > 0 {
+		s = s[:i]
+	}
+	i := strings.LastIndex(s, ":")
+	if i <= 0 {
+		return "", 0, false
+	}
+	n := 0
+	_, err := fmt.Sscanf(s[i+1:], "%d", &n)
+	if err != nil {
+		return "", 0, false
+	}
+	return s[:i], n, true
+}
+
+// ---- 自问记录 ----
+
+func (e *Engine) recordSelfCheck(runID string, sc agent.SelfCheck) error {
+	payload, _ := json.Marshal(sc)
+	return e.st.AddSelfCheck(store.SelfCheckRow{
+		ID: newID("sc"), SessionID: e.SessionID(), RunID: runID,
+		Kind: sc.Kind, Payload: string(payload),
+	})
+}
+
+// ---- 反驳去重 ----
+
+func (e *Engine) objectionSeen(runID, hash string) bool {
+	e.objectionMu.Lock()
+	defer e.objectionMu.Unlock()
+	return e.objectionsSeen[runID+"|"+hash]
+}
+
+func (e *Engine) markObjection(runID, hash, stance string) string {
+	e.objectionMu.Lock()
+	defer e.objectionMu.Unlock()
+	k := runID + "|" + hash
+	e.objectionsSeen[k] = true
+	return k
+}
+
+// recordGrant 记录「仍然我的」授权（对同一 actionHash 不再弹审批）。
+func (e *Engine) recordGrant(runID, hash string) {
+	e.objectionMu.Lock()
+	defer e.objectionMu.Unlock()
+	e.grants[runID+"|"+hash] = true
+}
+
+// consumeGrant 检查并消费授权。
+func (e *Engine) consumeGrant(runID, hash string) bool {
+	e.objectionMu.Lock()
+	defer e.objectionMu.Unlock()
+	k := runID + "|" + hash
+	if e.grants[k] {
+		delete(e.grants, k)
+		return true
+	}
+	return false
+}
+
+func actionHashOfCall(tool string, args map[string]any) string {
+	b, _ := json.Marshal(args)
+	return actionHashOfStr(tool + "|" + string(b))
+}
+
+func actionHashOfStr(s string) string {
+	// 用 FNV 简化（只需稳定短哈希）
+	var h uint64 = 1469598103934665603
+	for i := 0; i < len(s); i++ {
+		h ^= uint64(s[i])
+		h *= 1099511628211
+	}
+	return fmt.Sprintf("%016x", h)
+}
+
+// ---- 待决问题的查询（run_inspect question mode）----
+
+func (e *Engine) pendingQuestion(runID string) map[string]any {
+	rows, err := e.st.ListClarifications(e.SessionID())
+	if err == nil {
+		for _, c := range rows {
+			if c.RunID == runID && c.Status == "open" {
+				return map[string]any{"type": "clarification", "id": c.ID, "question": c.Question}
+			}
+		}
+	}
+	obs, err := e.st.ListObjections(e.SessionID())
+	if err == nil {
+		for _, o := range obs {
+			if o.RunID == runID && o.Status == "open" {
+				return map[string]any{"type": "objection", "id": o.ID, "payload": o.Payload}
+			}
+		}
+	}
+	return nil
+}
+
+// setRunWaiting / clearRunWaiting 维护 Run 的 awaiting_user 状态。
+func (e *Engine) setRunWaiting(rc *RunCtx, kind, id string) {
+	rc.mu.Lock()
+	rc.waiting = kind
+	rc.Run.State = protocol.RunAwaitingUser
+	rc.mu.Unlock()
+	e.emitRunState(rc)
+}
+
+func (e *Engine) clearRunWaiting(rc *RunCtx) {
+	rc.mu.Lock()
+	rc.waiting = ""
+	rc.Run.State = protocol.RunRunning
+	rc.mu.Unlock()
+	e.emitRunState(rc)
+}
+
+// ---- watcher 接线 ----
+
+func (e *Engine) wireWatch() {
+	e.watch.SetOnFire(func(f watch.Fire) {
+		obs := f.Observation
+		e.emit(protocol.LaneWatch, "", protocol.EvObservationRaised, map[string]any{
+			"watcherId": obs.WatcherID, "type": obs.Type, "summary": obs.Summary,
+			"events": obs.Events, "paths": obs.Paths, "sink": obs.Sink, "at": obs.At,
+		})
+		switch {
+		case strings.HasPrefix(f.Sink, "feed:"):
+			runID := strings.TrimPrefix(f.Sink, "feed:")
+			if rc := e.runCtx(runID); rc != nil {
+				rc.mu.Lock()
+				rc.inbox = append(rc.inbox, agent.InboxItem{
+					Kind: "observation", Content: obs.Summary, At: obs.At,
+				})
+				rc.mu.Unlock()
+			}
+		case f.Sink == "drop":
+			// 只记日志
+		default:
+			// notify → 对话轨观察卡（由 UI 展示；这里推事件即可）
+		}
+	})
+	e.watch.SetOnFired(func(id string, count int) {
+		e.emit(protocol.LaneWatch, "", protocol.EvWatcherFired, map[string]any{
+			"watcherId": id, "events": count,
+		})
+	})
+}
+
+// AddWatcher 添加 watcher 并落库 + 写 .agent/config.json。
+func (e *Engine) AddWatcher(w watch.Watcher) error {
+	if err := e.watch.Add(w); err != nil {
+		return err
+	}
+	conf, _ := json.Marshal(w)
+	_ = e.st.SaveWatcher(store.WatcherRow{ID: w.ID, SessionID: e.SessionID(), Type: w.Type, Config: string(conf)})
+	e.persistWatchers()
+	return nil
+}
+
+// RemoveWatcher 移除 watcher。
+func (e *Engine) RemoveWatcher(id string) {
+	e.watch.Remove(id)
+	_ = e.st.DeleteWatcher(id)
+	e.persistWatchers()
+}
+
+// persistWatchers 把 watcher 列表写进 .agent/config.json。
+func (e *Engine) persistWatchers() {
+	list := e.watch.List()
+	cfg := map[string]any{}
+	if raw, err := readFile(e.ws.ConfigPath()); err == nil {
+		_ = json.Unmarshal(raw, &cfg)
+	}
+	cfg["watchers"] = list
+	b, _ := json.MarshalIndent(cfg, "", "  ")
+	_ = writeFileAtomic(e.ws.ConfigPath(), b)
+}
+
+// SetPref 写偏好并镜像进 db。
+func (e *Engine) SetPref(key string, val any) error {
+	if err := e.prefs.Set(key, val); err != nil {
+		return err
+	}
+	_ = e.st.SetPref(key, val)
+	// 同步写回 preferences.json（prefs.Set 已写）
+	return nil
+}
+
+// Prefs 返回偏好存储。
+func (e *Engine) Prefs() interface{ PromptSection() string } { return e.prefs }
+
+// WatchManager 返回 watcher 管理器（UI 用）。
+func (e *Engine) WatchManager() *watch.Manager { return e.watch }
+
+// MCPManager 返回 MCP 管理器（UI 用）。
+func (e *Engine) MCPManager() interface{} { return e.mcp }
+
+var _ = time.Now
