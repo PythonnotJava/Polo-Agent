@@ -525,6 +525,99 @@ body {
   width: 0;
 }
 
+/* ── 模型卡片（自定义：头像 / 协议 / 拉模型列表） ── */
+
+.rv-model-card { padding: 8px 10px; }
+
+.rv-model-avatar {
+  width: 34px;
+  height: 34px;
+  border: var(--rv-bw) solid var(--rv-border);
+  border-radius: var(--rv-radius);
+  object-fit: cover;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--rv-oxidize);
+  color: var(--rv-ink-deep);
+  font-family: var(--rv-serif);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+  overflow: hidden;
+}
+
+.rv-model-name {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.rv-model-editor { margin-top: 6px; }
+
+.rv-model-form {
+  display: flex;
+  gap: 14px;
+  margin-top: 10px;
+  align-items: flex-start;
+}
+
+.rv-model-avatar-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.rv-model-avatar-btn {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  border-radius: var(--rv-radius);
+  transition: opacity var(--rv-t-fast);
+}
+.rv-model-avatar-btn:hover { opacity: 0.75; }
+
+.rv-model-fields {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.rv-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.rv-field-label {
+  font-size: 11.5px;
+  letter-spacing: 0.06em;
+  color: var(--rv-muted, var(--rv-ink));
+  opacity: 0.85;
+}
+
+.rv-field-input {
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  padding: 6px 8px;
+  font-family: var(--rv-serif);
+  font-size: 13px;
+  line-height: 1.4;
+  resize: none;
+}
+
+/* select 也走 rv-input 的样式（保留原生下拉箭头） */
+select.rv-field-input {
+  appearance: auto;
+  cursor: pointer;
+}
+
 /* ── 主题化弹窗（替代原生 prompt / confirm / alert） ──
    全是 rv-* 变量驱动的普通控件，retro 与 terminal 两套配色都自动生效。 */
 

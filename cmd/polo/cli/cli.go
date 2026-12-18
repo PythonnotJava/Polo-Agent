@@ -289,13 +289,18 @@ func buildProvider(set *settings.Settings) llm.Provider {
 	if !ok {
 		return llm.NewFake()
 	}
-	key := os.Getenv(card.APIKeyEnv)
-	if card.Protocol == "fake" {
+	if settings.NormalizeProtocol(card.Protocol) == settings.ProtoFake {
 		return llm.NewFake()
 	}
+	// key 优先取模型卡里填的明文，其次才看 apiKeyEnv 环境变量
+	key := card.ResolveKey()
 	if key == "" {
 		// 没有 key：退回 fake（不联网），并提示怎么解决
-		fmt.Fprintf(os.Stderr, "polo: 环境变量 %s 未设置 → 用 fake provider（不联网）。设置它后重试即可接真模型。\n", card.APIKeyEnv)
+		if card.APIKeyEnv != "" {
+			fmt.Fprintf(os.Stderr, "polo: 模型卡「%s」没有 key（环境变量 %s 也没设）→ 用 fake provider（不联网）\n", card.Name, card.APIKeyEnv)
+		} else {
+			fmt.Fprintf(os.Stderr, "polo: 模型卡「%s」没有填 API key → 用 fake provider（不联网）\n", card.Name)
+		}
 		return llm.NewFake()
 	}
 	p := llm.FromCard(card.Protocol, card.BaseURL, key, card.Model)

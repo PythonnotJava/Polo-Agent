@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useStore } from './store';
 import { api, onEvent } from './bridge';
 import { uiAlert, uiConfirm, uiPickDir, uiPrompt } from './dialogs';
+import { ModelsPanel } from './ModelsPanel';
 import { SelfCheckCard } from './SelfCheckCard';
 import { ClarificationCard } from './ClarificationCard';
 import { ObjectionCard } from './ObjectionCard';
@@ -541,8 +542,6 @@ function WatchPage() {
 function SettingsPage() {
   const s = useStore();
   const [models, setModels] = useState<any>(null);
-  const [testing, setTesting] = useState<string>('');
-  const [testMsg, setTestMsg] = useState<Record<string, string>>({});
 
   const reload = async () => {
     try {
@@ -556,16 +555,6 @@ function SettingsPage() {
   useEffect(() => {
     reload();
   }, []);
-
-  const run = async (fn: () => Promise<any>, after?: () => void) => {
-    try {
-      await fn();
-      await reload();
-      after?.();
-    } catch (e: any) {
-      await uiAlert({ title: '操作失败', message: String(e?.message ?? e) });
-    }
-  };
 
   return (
     <div className="rv-feed">
@@ -616,108 +605,7 @@ function SettingsPage() {
         </div>
       </div>
 
-      <div className="rv-card rv-corner-frame">
-        <div className="rv-row">
-          <span className="rv-label">模型卡片</span>
-          <span className="rv-grow" />
-          <button className="rv-btn" onClick={reload}>刷新</button>
-        </div>
-        <div className="rv-small rv-dim" style={{ marginTop: 4 }}>
-          API key 不落盘，只从环境变量读。改完环境变量要重启 Polo。
-        </div>
-
-        <hr className="rv-divider" />
-        <div className="rv-label">已配置</div>
-        {(models?.cards ?? []).length === 0 && <div className="rv-empty">（还没有模型卡，从下面的内置卡里加一张）</div>}
-        {(models?.cards ?? []).map((c: any) => (
-          <div key={c.id} className="rv-item" style={{ cursor: 'default' }}>
-            <div className="rv-row">
-              <span className="rv-tag">{c.name}</span>
-              <span className="rv-tag rv-tag-soft rv-mono">{c.model}</span>
-              {c.isMain && <span className="rv-tag rv-tag-ok">主模型</span>}
-              {c.isChat && <span className="rv-tag rv-tag-ok">对话轨</span>}
-              <span className="rv-grow" />
-              {c.keySet ? (
-                <span className="rv-tag rv-tag-ok">KEY 已设</span>
-              ) : c.protocol === 'fake' ? (
-                <span className="rv-tag rv-tag-soft">无需 KEY</span>
-              ) : (
-                <span className="rv-tag rv-tag-warn">缺 {c.apiKeyEnv}</span>
-              )}
-            </div>
-            <div className="rv-mono rv-small rv-dim" style={{ marginTop: 4 }}>
-              {c.protocol} · {c.baseUrl || '(本地)'} · ctx {c.contextWindow || '—'} / out {c.maxOutputTokens || '—'}
-            </div>
-            <div className="rv-row" style={{ marginTop: 6 }}>
-              <button className="rv-btn" disabled={c.isMain} onClick={() => run(() => api.modelSetMain(c.id))}>
-                设为主模型
-              </button>
-              <button className="rv-btn" disabled={c.isChat} onClick={() => run(() => api.modelSetChat(c.id))}>
-                设为对话轨
-              </button>
-              <button
-                className="rv-btn rv-btn-ok"
-                disabled={testing === c.id}
-                onClick={async () => {
-                  setTesting(c.id);
-                  setTestMsg((m) => ({ ...m, [c.id]: '测试中…' }));
-                  try {
-                    const r = await api.modelTest(c.id);
-                    setTestMsg((m) => ({ ...m, [c.id]: r }));
-                  } catch (e: any) {
-                    setTestMsg((m) => ({ ...m, [c.id]: '失败：' + (e?.message ?? e) }));
-                  } finally {
-                    setTesting('');
-                  }
-                }}
-              >
-                {testing === c.id ? '测试中…' : '测试连通'}
-              </button>
-              <button
-                className="rv-btn rv-btn-danger"
-                onClick={async () => {
-                  const yes = await uiConfirm({
-                    title: '删除模型卡',
-                    message: `删除模型卡 ${c.name}？`,
-                    danger: true,
-                    okText: '删除',
-                  });
-                  if (!yes) return;
-                  run(() => api.modelRemove(c.id));
-                }}
-              >
-                删除
-              </button>
-            </div>
-            {testMsg[c.id] && <div className="rv-small" style={{ marginTop: 4 }}>{testMsg[c.id]}</div>}
-          </div>
-        ))}
-
-        <hr className="rv-divider" />
-        <div className="rv-label">内置模型卡（一键添加）</div>
-        {(models?.presets ?? []).map((p: any) => (
-          <div key={p.id} className="rv-item" style={{ cursor: 'default' }}>
-            <div className="rv-row">
-              <span className="rv-tag">{p.name}</span>
-              <span className="rv-tag rv-tag-soft rv-mono">{p.model}</span>
-              <span className="rv-grow" />
-              <button
-                className="rv-btn"
-                disabled={p.installed}
-                onClick={() => run(() => api.modelAddPreset(p.id))}
-              >
-                {p.installed ? '已添加' : '添加'}
-              </button>
-            </div>
-            <div className="rv-mono rv-small rv-dim" style={{ marginTop: 4 }}>
-              {p.protocol} · {p.baseUrl} · ctx {p.contextWindow} / out {p.maxOutputTokens} · 需要 {p.apiKeyEnv || '（无）'}
-            </div>
-            <div className="rv-small" style={{ marginTop: 4 }}>{p.note}</div>
-            {p.verified && <div className="rv-small rv-dim">✓ {p.verified}</div>}
-          </div>
-        ))}
-      </div>
-
+      <ModelsPanel onSaved={reload} />
       <div className="rv-card rv-corner-frame">
         <div className="rv-label">偏好记忆</div>
         <pre className="rv-mono" style={{ margin: '6px 0 0' }}>{JSON.stringify(s.prefs ?? {}, null, 2)}</pre>

@@ -29,20 +29,38 @@
 `--json` 输出 NDJSON：每行一个 `EventEnvelope`（`seq / ts / sessionId / lane / runId / type / payload`），
 `seq` 单调递增，可用 `afterSeq` 重放补齐。
 
-## 内置模型卡（开箱即用）
+## 模型卡片（自己添加，不内置预设）
 
-设置页 → 「模型卡片」里能看到内置预设，点「添加」就进配置，然后「设为主模型 / 设为对话轨 / 测试连通」。
+设置页 → 「模型卡片」里**没有内置预设**，全部由你自己加：点「+ 添加模型卡」填一张卡，然后
+「设为主模型 / 设为对话轨 / 测试连通」。
 
-| 卡片 | 协议 | 上下文 | 最大输出 | 需要的环境变量 |
-| --- | --- | --- | --- | --- |
-| **DeepSeek V4.1 Flash** | openai | 1M (1048576) | 384K (393216) | `POLO_DEEPSEEK_KEY` |
-| OpenAI gpt-4o-mini | openai | 128K | 16K | `OPENAI_API_KEY` |
-| Anthropic Claude Sonnet | anthropic | 200K | 64K | `ANTHROPIC_API_KEY` |
-| 本地 Ollama（qwen2.5） | openai | 32K | 8K | `OLLAMA_API_KEY`（随便填） |
-| Fake（确定性测试） | fake | — | — | 不需要 |
+一张卡要填的字段：
 
-> **API key 永不落盘**：配置里只存环境变量名（`apiKeyEnv`），key 从环境变量读。
-> 改完环境变量要重启 Polo。
+| 字段 | 说明 |
+| --- | --- |
+| 模型名字 | 卡片展示名（可改），为空则用模型 id 首字符当头像 |
+| 模型供应商 | 显示用，如 OpenAI / Anthropic / DeepSeek |
+| 协议 | 见下表，下拉里选，选完会把 Base URL 填成默认值 |
+| API 地址 | `baseUrl`，如 `https://api.openai.com/v1` |
+| API Key | 直接填（存本机 `config.json`，权限 0600）；也可以留空改用环境变量 `apiKeyEnv` |
+| 模型 | 可以直接填，或点「拉取列表」从服务端 `/models` 里选 |
+| 上下文大小 / 最大输出 | `contextWindow` / `maxOutputTokens`，按模型给的数填 |
+
+支持的协议（`internal/settings/protocols.go`）：
+
+| 协议 id | UI 标签 | 默认 Base URL |
+| --- | --- | --- |
+| `openai-completions` | OpenAI Chat Completions | `https://api.openai.com/v1` |
+| `openai-responses` | OpenAI Responses | `https://api.openai.com/v1` |
+| `anthropic-messages` | Anthropic Messages | `https://api.anthropic.com` |
+| `google-generative-ai` | Google Gemini | `https://generativelanguage.googleapis.com` |
+| `fake` | Fake（不联网） | — |
+
+`openai-completions` 最通用（OpenAI / DeepSeek / Ollama / 多数中转站都认）。
+`chatModelId` 留空 = 对话轨沿用主模型。
+
+> **key 两种存法**：`apiKey` 明文写进本机 `config.json`（0600），优先级更高；
+> `apiKeyEnv` 只存环境变量名，key 从环境变量读。两个都没有 → 顶栏会提示缺 key 并退回 fake provider。
 
 ### DeepSeek V4.1 Flash（已实测）
 
@@ -97,7 +115,7 @@ $env:POLO_DEEPSEEK_KEY = "<你的 key>"
 
 ## 接真模型
 
-在 `%APPDATA%\PoloAgent\config.json` 里写模型卡（API key 只从环境变量读，不落盘）：
+在 `%APPDATA%\PoloAgent\config.json` 里写模型卡。key 可以填明文 `apiKey`，也可以只写环境变量名 `apiKeyEnv`（不想落盘时用）：
 
 ```json
 {
@@ -125,7 +143,7 @@ $env:POLO_DEEPSEEK_KEY = "<你的 key>"
 }
 ```
 
-`protocol` 支持 `openai`（OpenAI 兼容 Chat Completions）/ `anthropic`（Messages API）/ `fake`（脚本化，确定性测试用）。
+`protocol` 的 5 个标准 id 见上面「模型卡片」那张表；旧写法 `openai` / `anthropic` / `gemini` 等别名仍会被 `NormalizeProtocol` 收敛到标准 id，老配置不用改。
 `chatModelId` 留空 = 对话轨沿用主模型。
 
 ## 图标与托盘

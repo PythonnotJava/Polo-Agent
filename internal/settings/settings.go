@@ -8,18 +8,60 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
-// ModelCard 是一张「模型卡」：协议、baseUrl、apiKey 引用、model、窗口、输出上限。
+// ModelCard 是一张「模型卡」：用户自己加的，包含协议、供应商、鉴权、模型、窗口、头像。
 type ModelCard struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	Protocol        string `json:"protocol"` // openai | anthropic | fake
-	BaseURL         string `json:"baseUrl"`
-	APIKeyEnv       string `json:"apiKeyEnv"` // 环境变量名（绝不存 key 本身）
-	Model           string `json:"model"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`     // 卡片展示名（可改）
+	Provider string `json:"provider"` // 模型供应商（显示用，如 OpenAI / Anthropic / Google / DeepSeek）
+	// Protocol 是线路协议，见 protocols.go 的 4 个 id。
+	Protocol string `json:"protocol"`
+	BaseURL  string `json:"baseUrl"`
+	// APIKey 是明文 key（只写本机 config.json，权限 0600）。优先级高于 APIKeyEnv。
+	APIKey string `json:"apiKey,omitempty"`
+	// APIKeyEnv 是环境变量名（向后兼容 / 不想把 key 落盘时用）。
+	APIKeyEnv string `json:"apiKeyEnv,omitempty"`
+	Model     string `json:"model"`
+	// Avatar 是模型头像：data URL（用户上传）或空 —— 空则用 Name 首字符当头像。
+	Avatar          string `json:"avatar,omitempty"`
 	ContextWindow   int    `json:"contextWindow"`
 	MaxOutputTokens int    `json:"maxOutputTokens"`
+}
+
+// ResolveKey 取这张卡的 API key：优先 apiKey，其次环境变量。
+func (m ModelCard) ResolveKey() string {
+	if s := strings.TrimSpace(m.APIKey); s != "" {
+		return s
+	}
+	if m.APIKeyEnv != "" {
+		return os.Getenv(m.APIKeyEnv)
+	}
+	return ""
+}
+
+// KeySource 说明 key 从哪来（UI 上显示）。
+func (m ModelCard) KeySource() string {
+	if strings.TrimSpace(m.APIKey) != "" {
+		return "已填写"
+	}
+	if m.APIKeyEnv != "" && os.Getenv(m.APIKeyEnv) != "" {
+		return "环境变量 " + m.APIKeyEnv
+	}
+	return ""
+}
+
+// AvatarChar 是没上传头像时用的首字符（拿 Name，退到 Model，再退到 "?"）。
+func (m ModelCard) AvatarChar() string {
+	for _, s := range []string{m.Name, m.Model} {
+		for _, r := range strings.TrimSpace(s) {
+			if r != ' ' && r != '\t' {
+				return strings.ToUpper(string(r))
+			}
+		}
+	}
+	return "?"
 }
 
 // Settings 是应用级配置。
@@ -123,6 +165,9 @@ func Load() (*Settings, error) {
 		s.ApprovalMode = "auto"
 	}
 	s.Theme = NormalizeTheme(s.Theme)
+	for i := range s.Models {
+		s.Models[i].Protocol = NormalizeProtocol(s.Models[i].Protocol)
+	}
 	return s, nil
 }
 

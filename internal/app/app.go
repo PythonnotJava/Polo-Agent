@@ -370,67 +370,93 @@ func (a *App) PrefGet() any { return a.eng.Prefs2() }
 // SettingsGet 读设置。
 func (a *App) SettingsGet() *settings.Settings { return a.set }
 
-// ModelCardView 是给 UI 的模型卡视图（带「环境变量是否已设置」与实例统计）。
+// ModelCardView 是给 UI 的模型卡视图。
 type ModelCardView struct {
 	settings.ModelCard
-	KeySet        bool   `json:"keySet"`
-	IsMain        bool   `json:"isMain"`
-	IsChat        bool   `json:"isChat"`
+	// KeySet 表示 key 有没有（来自 apiKey 明文或 apiKeyEnv 环境变量）
+	KeySet bool `json:"keySet"`
+	// KeySource 是 key 从哪来的一句人话（"已填写" / "环境变量 X"），没 key 为空
+	KeySource string `json:"keySource"`
+	// AvatarChar 是没上传头像时的首字母
+	AvatarChar string `json:"avatarChar"`
+	IsMain     bool   `json:"isMain"`
+	IsChat     bool   `json:"isChat"`
+	// Family 是协议族（openai / anthropic / google / fake）—— 给卡片上色用
+	Family string `json:"family"`
 }
 
-// ModelPresetView 是内置模型卡（UI 能一键添加）。
-type ModelPresetView struct {
-	settings.Preset
-	Installed bool `json:"installed"`
-}
-
-// ModelsGet 返回当前配置的模型卡 + 内置预设。
+// ModelsGet 返回当前配置的模型卡 + 协议元数据（UI 的模型卡片页用）。
 func (a *App) ModelsGet() map[string]any {
 	a.mu.Lock()
 	set := a.set
 	a.mu.Unlock()
 	cards := []ModelCardView{}
 	for _, m := range set.Models {
-		cards = append(cards, ModelCardView{
-			ModelCard: m,
-			KeySet:    m.APIKeyEnv != "" && os.Getenv(m.APIKeyEnv) != "",
-			IsMain:    m.ID == set.MainModelID,
-			IsChat:    m.ID == set.ChatModelID,
-		})
-	}
-	have := map[string]bool{}
-	for _, m := range set.Models {
-		have[m.ID] = true
-	}
-	presets := []ModelPresetView{}
-	for _, p := range settings.Presets() {
-		presets = append(presets, ModelPresetView{Preset: p, Installed: have[p.ID]})
+		v := ModelCardView{
+			ModelCard:  m,
+			KeySet:     m.ResolveKey() != "",
+			KeySource:  m.KeySource(),
+			AvatarChar: m.AvatarChar(),
+			IsMain:     m.ID == set.MainModelID,
+			IsChat:     m.ID == set.ChatModelID,
+			Family:     llm.FamilyOf(m.Protocol),
+		}
+		// 不把明文 key 发给前端（前端只需知道有没有）
+		v.ModelCard.APIKey = ""
+		v.KeySet = m.ResolveKey() != ""
+		cards = append(cards, v)
 	}
 	return map[string]any{
 		"cards":        cards,
-		"presets":      presets,
+		"protocols":    settings.Protocols(),
 		"mainModelId":  set.MainModelID,
 		"chatModelId":  set.ChatModelID,
 		"approvalMode": set.ApprovalMode,
 	}
 }
 
-// ModelAddPreset 把一张内置模型卡加进配置（幂等）。
-func (a *App) ModelAddPreset(id string) error {
-	a.mu.Lock()
-	added, found := a.set.AddPreset(id)
-	if !found {
-		a.mu.Unlock()
-		return fmt.Errorf("没有这张内置模型卡: %s", id)
+// ModelSave 新增或更新一张模型卡（用户自己填的：名字 / 供应商 / 协议 / 地址 / key / 模型 / 上下文 / 输出 / 头像）。
+// ID 为空时自动生成。返回保存后的卡片 id。
+func (a *App) ModelSave(cardJSON string) (string, error) {
+	var in settings.ModelCard
+	if err := json.Unmarshal([]byte(cardJSON), &in); err != nil {
+		return "", fmt.Errorf("模型卡不是合法 JSON: %w", err)
 	}
+	in.Protocol = settings.NormalizeProtocol(in.Protocol)
+	if in.Name == "" {
+		in.Name = firstNonEmptyStr(in.Model, in.Provider, "未命名模型")
+	}
+	if in.Model == "" {
+		return "", fmt.Errorf("请填写模型名（model）")
+	}
+	if in.Protocol != settings.ProtoFake && in.BaseURL == "" {
+		return "", fmt.Errorf("请填写 API 地址（baseUrl）")
+	}
+	// 头像太大就别存了（data URL 控制在 256KB 内）
+	if len(in.Avatar) > 256*1024 {
+		return "", fmt.Errorf("头像太大（超过 256KB），请换小一点的图片")
+	}
+	a.mu.Lock()
+	if in.ID == "" {
+		in.ID = fmt.Sprintf("m-%d", time.Now().UnixNano())
+	}
+	// 更新时，若前端没回传明文 key（视图里清空了），保留原来存的
+	if in.APIKey == "" {
+		if old, ok := a.set.ModelByID(in.ID); ok && old.APIKey != "" {
+			in.APIKey = old.APIKey
+		}
+	}
+	created := a.set.UpsertModel(in)
 	err := settings.Save(a.set)
 	a.mu.Unlock()
 	if err != nil {
-		return err
+		return "", err
 	}
-	_ = added
+	if created && a.set.MainModelID == "" {
+		_ = a.ModelSetMain(in.ID)
+	}
 	a.rebuildProvider()
-	return nil
+	return in.ID, nil
 }
 
 // ModelSetMain 把某张卡设为主模型（重配 provider）。
@@ -481,6 +507,36 @@ func (a *App) ModelRemove(id string) error {
 	return nil
 }
 
+// ModelFetchModels 去服务端「拉模型列表」（按协议走不同端点）。
+// 参数从临时输入里拿（还没保存的卡也能测）：protocol / baseUrl / apiKey。
+func (a *App) ModelFetchModels(protocol, baseURL, apiKey string) ([]llm.ModelListItem, error) {
+	protocol = settings.NormalizeProtocol(protocol)
+	if apiKey == "" {
+		// 没传 key 时，看能不能从已存的同协议卡里借一个（方便"我已经填过一次了"）
+		a.mu.Lock()
+		for _, m := range a.set.Models {
+			if settings.NormalizeProtocol(m.Protocol) == protocol && m.ResolveKey() != "" && baseURL == "" {
+				apiKey = m.ResolveKey()
+				break
+			}
+		}
+		a.mu.Unlock()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	return llm.ListModels(ctx, protocol, baseURL, apiKey)
+}
+
+// firstNonEmptyStr 取第一个非空字符串。
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 // ModelTest 用某张卡发一次最小补全，验证「能用」。
 func (a *App) ModelTest(id string) (string, error) {
 	a.mu.Lock()
@@ -489,12 +545,12 @@ func (a *App) ModelTest(id string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("没有这张模型卡: %s", id)
 	}
-	key := ""
-	if card.APIKeyEnv != "" {
-		key = os.Getenv(card.APIKeyEnv)
-	}
-	if card.Protocol != "fake" && key == "" {
-		return "", fmt.Errorf("环境变量 %s 未设置（API key 不落盘，请设置它后重启 Polo）", card.APIKeyEnv)
+	key := card.ResolveKey()
+	if settings.NormalizeProtocol(card.Protocol) != settings.ProtoFake && key == "" {
+		if card.APIKeyEnv != "" {
+			return "", fmt.Errorf("还没填 API key，环境变量 %s 也没设置", card.APIKeyEnv)
+		}
+		return "", fmt.Errorf("还没填 API key")
 	}
 	prov := llm.FromCard(card.Protocol, card.BaseURL, key, card.Model)
 	if prov == nil {
@@ -579,13 +635,14 @@ func (a *App) rebuildProvider() {
 		}
 		return
 	}
-	key := ""
-	if card.APIKeyEnv != "" {
-		key = os.Getenv(card.APIKeyEnv)
-	}
-	if card.Protocol != "fake" && key == "" {
+	key := card.ResolveKey()
+	if settings.NormalizeProtocol(card.Protocol) != settings.ProtoFake && key == "" {
 		a.provider = llm.NewFake()
-		a.providerNote = "环境变量 " + card.APIKeyEnv + " 未设置 → 用 fake provider（不联网）"
+		if card.APIKeyEnv != "" {
+			a.providerNote = "缺少 API key（环境变量 " + card.APIKeyEnv + " 未设置）→ 用 fake provider"
+		} else {
+			a.providerNote = "缺少 API key → 用 fake provider（去设置页的模型卡片里填）"
+		}
 		if a.eng != nil {
 			a.eng.SetProvider(a.provider)
 		}

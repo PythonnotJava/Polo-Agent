@@ -38,11 +38,12 @@ interface GoBridge {
   ListDirs?(path: string): Promise<any>;
   HomeDir?(): Promise<string>;
   ModelsGet?(): Promise<any>;
-  ModelAddPreset?(id: string): Promise<void>;
+  ModelSave?(cardJSON: string): Promise<string>;
   ModelSetMain?(id: string): Promise<void>;
   ModelSetChat?(id: string): Promise<void>;
   ModelRemove?(id: string): Promise<void>;
   ModelTest?(id: string): Promise<string>;
+  ModelFetchModels?(protocol: string, baseUrl: string, apiKey: string): Promise<any[]>;
 }
 
 declare global {
@@ -114,11 +115,13 @@ export const api = {
   listDirs: (path: string) => call('ListDirs', path),
   homeDir: () => call('HomeDir'),
   modelsGet: () => call('ModelsGet'),
-  modelAddPreset: (id: string) => call('ModelAddPreset', id),
+  modelSave: (cardJSON: string) => call('ModelSave', cardJSON),
   modelSetMain: (id: string) => call('ModelSetMain', id),
   modelSetChat: (id: string) => call('ModelSetChat', id),
   modelRemove: (id: string) => call('ModelRemove', id),
   modelTest: (id: string) => call('ModelTest', id),
+  modelFetchModels: (protocol: string, baseUrl: string, apiKey: string) =>
+    call('ModelFetchModels', protocol, baseUrl, apiKey),
 };
 
 // 订阅事件流（Wails EventsOn）。返回取消订阅函数。
