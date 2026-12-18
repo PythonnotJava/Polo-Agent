@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "workflow",
+  "quality": "showcase",
+  "specification": {
+    "path": "C:\\Users\\25654\\Desktop\\Polo Agent\\.archify\\workflow-polo-full-flow-20261216-203503\\candidate.json",
+    "sha256": "31543d0ba0ab1c01738dccfea83cac761a13e5f0e3f4933d27eb9a180cfd08ee",
+    "bytes": 9999
+  },
+  "artifact": {
+    "path": "C:\\Users\\25654\\Desktop\\Polo Agent\\draw\\polo-full-flow.html",
+    "sha256": "9a2c1bac2a8e88b243ecf2d1959bc99a339a0b00d92dd483b9be6cc106ed4254",
+    "bytes": 963661
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "C:\\Users\\25654\\Desktop\\Polo Agent\\draw\\polo-full-flow.finalize.json",
+    "summaryReceipt": "C:\\Users\\25654\\Desktop\\Polo Agent\\draw\\polo-full-flow.finalize-summary.json",
+    "browserCheckReceipt": "C:\\Users\\25654\\Desktop\\Polo Agent\\draw\\polo-full-flow.browser-check.json"
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.5",
+    "availableVersion": "3.3.5",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-16T12:36:53.615Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 5923,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  }
+}

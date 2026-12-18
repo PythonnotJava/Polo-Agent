@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "46eab33c-5065-4d8a-a02e-519c8741f496",
+  "status": "current",
+  "command": "deliver",
+  "type": "workflow",
+  "input": "C:\\Users\\25654\\Desktop\\Polo Agent\\.archify\\workflow-polo-full-flow-20261216-203503\\candidate.json",
+  "output": "C:\\Users\\25654\\Desktop\\Polo Agent\\draw\\polo-full-flow.html",
+  "specification": {
+    "sha256": "31543d0ba0ab1c01738dccfea83cac761a13e5f0e3f4933d27eb9a180cfd08ee",
+    "bytes": 9999
+  },
+  "artifact": {
+    "sha256": "9a2c1bac2a8e88b243ecf2d1959bc99a339a0b00d92dd483b9be6cc106ed4254",
+    "bytes": 963661
+  }
+}
