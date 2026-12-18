@@ -45,6 +45,11 @@
 | API Key | 直接填（存本机 `config.json`，权限 0600）；也可以留空改用环境变量 `apiKeyEnv` |
 | 模型 | 可以直接填，或点「拉取列表」从服务端 `/models` 里选 |
 | 上下文大小 / 最大输出 | `contextWindow` / `maxOutputTokens`，按模型给的数填 |
+| 头像 | 点卡片上的头像 → 自绘图片选择器选图；**自动裁成 100×100 PNG** 存进 config.json |
+
+点卡片上的头像可以换头像：走的是**自绘图片选择器**（不是系统文件框），支持点目录 + 敲路径 + 回车跳转。
+选中后 Go 侧居中裁方、缩到 100×100、PNG 压缩再转 data URL —— 一张 1200×800 的原图最后只占几百字节到十几 KB。
+没设头像时用模型名字首字符显示（`D`、`K` 这种）。
 
 支持的协议（`internal/settings/protocols.go`）：
 
@@ -186,6 +191,12 @@ go run ./tools/iconres -ico assets/icon.ico -out cmd/polo/rsrc_windows.syso -pro
 
 > 为什么不用系统原生对话框：WebView2 里 Wails 的 `cfd.Show` 会在消息循环里崩
 > （`[WebView2 Error] The parameter is incorrect`），而且系统框不认 CSS 变量、不跟主题。
+>
+> ⚠️ 同样的坑还有 **`<input type="file">`**：它唤起的是 WebView2 原生文件框，关掉后窗口抢回焦点 →
+> `onFocus` → `Chromium.Focus()` → `MoveFocus` 返回 E_INVALIDARG → WebView2 的 `errorCallback`
+> **直接 `os.Exit(1)`**，进程无声无息消失（没有报错弹窗，只有日志里一行
+> `[WebView2 Error] The parameter is incorrect`）。所以模型头像也走自绘选择器（`kind='file'`），
+> 选图只传绝对路径给 Go，绝不在前端碰 `input[type=file]`。
 > 所以 Go 侧只提供 `ListDirs(path)` / `HomeDir()` 两个只读接口，前端用 rv-* 组件画选择器。
 > 顺便把仓库里 **全部 8 处原生 `prompt`/`confirm`/`alert`** 都换成了主题化弹窗
 > （`web/src/dialogs.ts` + `DialogHost.tsx`），终端主题下不再蹦出浅色系统框。

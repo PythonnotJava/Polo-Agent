@@ -11,7 +11,7 @@
 
 import { create } from 'zustand';
 
-export type DialogKind = 'alert' | 'confirm' | 'prompt' | 'dir';
+export type DialogKind = 'alert' | 'confirm' | 'prompt' | 'dir' | 'file';
 
 export interface DialogRequest {
   id: number;
@@ -58,6 +58,14 @@ export function uiPickDir(
 ): Promise<string | null> {
   const o = typeof opts === 'string' ? { message: opts } : opts;
   return open2('dir', o).then((v) => (typeof v === 'string' && v ? v : null));
+}
+
+/** 图片选择器（自绘，不走系统文件对话框）。返回选中图片的绝对路径；取消返回 null。 */
+export function uiPickImage(
+  opts: string | (Omit<DialogRequest, 'id' | 'kind' | 'resolve'>),
+): Promise<string | null> {
+  const o = typeof opts === 'string' ? { message: opts } : opts;
+  return open2('file', o).then((v) => (typeof v === 'string' && v ? v : null));
 }
 
 /** 提示框（只有一个「好」）。 */

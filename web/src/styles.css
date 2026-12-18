@@ -762,6 +762,11 @@ select.rv-field-input {
   flex-shrink: 0;
 }
 
+.rv-dirpick-item.rv-item-picked {
+  outline: 1px solid var(--rv-accent, var(--rv-ink));
+  background: var(--rv-oxidize);
+}
+
 .rv-dirpick-foot {
   display: flex;
   align-items: center;

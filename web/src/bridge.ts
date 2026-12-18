@@ -36,6 +36,8 @@ interface GoBridge {
   Leases?(): Promise<Record<string, string>>;
   GetStatus?(): Promise<any>;
   ListDirs?(path: string): Promise<any>;
+  ListImages?(path: string): Promise<any>;
+  MakeAvatar?(path: string): Promise<string>;
   HomeDir?(): Promise<string>;
   ModelsGet?(): Promise<any>;
   ModelSave?(cardJSON: string): Promise<string>;
@@ -113,6 +115,8 @@ export const api = {
   leases: () => call('Leases'),
   getStatus: () => call('GetStatus'),
   listDirs: (path: string) => call('ListDirs', path),
+  listImages: (path: string) => call('ListImages', path),
+  makeAvatar: (path: string) => call('MakeAvatar', path),
   homeDir: () => call('HomeDir'),
   modelsGet: () => call('ModelsGet'),
   modelSave: (cardJSON: string) => call('ModelSave', cardJSON),

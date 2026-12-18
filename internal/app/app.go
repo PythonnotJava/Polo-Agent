@@ -432,9 +432,13 @@ func (a *App) ModelSave(cardJSON string) (string, error) {
 	if in.Protocol != settings.ProtoFake && in.BaseURL == "" {
 		return "", fmt.Errorf("请填写 API 地址（baseUrl）")
 	}
-	// 头像太大就别存了（data URL 控制在 256KB 内）
-	if len(in.Avatar) > 256*1024 {
-		return "", fmt.Errorf("头像太大（超过 256KB），请换小一点的图片")
+	// 头像统一压成 100×100 PNG data URL（省 config.json 体积；顺手兼容老的原图头像）
+	if in.Avatar != "" {
+		shrunk, err := ShrinkAvatarDataURL(in.Avatar)
+		if err != nil {
+			return "", fmt.Errorf("头像处理失败: %w", err)
+		}
+		in.Avatar = shrunk
 	}
 	a.mu.Lock()
 	if in.ID == "" {

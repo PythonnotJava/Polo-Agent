@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from './bridge';
-import { uiAlert, uiConfirm } from './dialogs';
+import { uiAlert, uiConfirm, uiPickImage } from './dialogs';
 
 // 一张模型卡（对应 settings.ModelCard，外加 UI 视图字段）
 interface Card {
@@ -74,7 +74,6 @@ export function ModelsPanel({ onSaved }: { onSaved: () => void }) {
   const [testing, setTesting] = useState('');
   const [testMsg, setTestMsg] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
-  const fileRef = useRef<HTMLInputElement>(null);
 
   const reload = async () => {
     try {
@@ -121,16 +120,18 @@ export function ModelsPanel({ onSaved }: { onSaved: () => void }) {
     }
   };
 
-  // 头像上传 → data URL
-  const pickAvatar = (file: File) => {
+  // 头像：走自绘图片选择器（不能用 <input type=file>，会唤起系统对话框把 Wails 打崩）
+  // 选完交给 Go 侧裁成 100×100 PNG，前端拿到 data URL 直接显示。
+  const pickAvatar = async () => {
     if (!draft) return;
-    if (file.size > 200 * 1024) {
-      void uiAlert({ title: '头像太大', message: '请选 200KB 以内的图片' });
-      return;
+    const path = await uiPickImage({ message: '选一张图片做模型头像（自动裁成 100×100）' });
+    if (!path) return;
+    try {
+      const dataUrl = await api.makeAvatar(path);
+      setDraft({ ...draft, avatar: dataUrl });
+    } catch (e: any) {
+      await uiAlert({ title: '头像处理失败', message: String(e?.message ?? e) });
     }
-    const fr = new FileReader();
-    fr.onload = () => setDraft({ ...draft, avatar: String(fr.result || '') });
-    fr.readAsDataURL(file);
   };
 
   const save = async () => {
@@ -280,21 +281,10 @@ export function ModelsPanel({ onSaved }: { onSaved: () => void }) {
           <div className="rv-model-form">
             {/* 头像：点一下即可上传 */}
             <div className="rv-model-avatar-cell">
-              <input
-                ref={fileRef}
-                type="file"
-                accept="image/*"
-                style={{ display: 'none' }}
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) pickAvatar(f);
-                  e.target.value = '';
-                }}
-              />
               <button
                 className="rv-model-avatar-btn"
                 title="点击设置模型头像（不设则用名字首字符）"
-                onClick={() => fileRef.current?.click()}
+                onClick={() => void pickAvatar()}
               >
                 <Avatar card={draft} size={48} />
               </button>
