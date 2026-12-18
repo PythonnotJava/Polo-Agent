@@ -297,7 +297,7 @@ func (e *Engine) emitToolResult(runID string, call tools.Call, res tools.Result,
 
 func subToolAllowed(name string, e *Engine) bool {
 	switch name {
-	case "fs_read", "fs_list", "fs_search", "self_check":
+	case "fs_read", "fs_list", "fs_search", "self_check", "run_parallel":
 		return true
 	}
 	if strings.HasPrefix(name, "mcp__") {

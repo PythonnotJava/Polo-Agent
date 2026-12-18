@@ -3,6 +3,7 @@ import { useStore } from './store';
 import { api, onEvent } from './bridge';
 import { uiAlert, uiPickDir, uiPrompt } from './dialogs';
 import { ModelsPanel } from './ModelsPanel';
+import { PrefsPanel } from './PrefsPanel';
 import { SelfCheckCard } from './SelfCheckCard';
 import { ClarificationCard } from './ClarificationCard';
 import { ObjectionCard } from './ObjectionCard';
@@ -491,20 +492,7 @@ function SettingsPage() {
       </div>
 
       <ModelsPanel onSaved={reload} />
-      <div className="rv-card rv-corner-frame">
-        <div className="rv-label">偏好记忆</div>
-        <pre className="rv-mono" style={{ margin: '6px 0 0' }}>{JSON.stringify(s.prefs ?? {}, null, 2)}</pre>
-        <button
-          className="rv-btn rv-btn-danger"
-          style={{ marginTop: 8 }}
-          onClick={async () => {
-            await api.prefSet('ask_policy', 'default');
-            await api.prefSet('objection_policy', 'default');
-          }}
-        >
-          清空偏好
-        </button>
-      </div>
+      <PrefsPanel />
     </div>
   );
 }

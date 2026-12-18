@@ -364,8 +364,17 @@ func (a *App) WatchRemove(id string) error {
 // PrefSet 写偏好。
 func (a *App) PrefSet(key string, value any) error { return a.eng.SetPref(key, value) }
 
-// PrefGet 读偏好。
+// PrefGet 读偏好（原始对象；保留给旧 UI）。
 func (a *App) PrefGet() any { return a.eng.Prefs2() }
+
+// PrefEntries 返回条目化偏好列表（设置页「条目」视图用）。
+func (a *App) PrefEntries() any { return a.eng.PrefEntries() }
+
+// PrefDelete 删掉一条偏好条目（defaults.language / note.1 / ask_policy …）。
+func (a *App) PrefDelete(key string) error { return a.eng.DelPref(key) }
+
+// PrefClear 清空偏好（恢复默认）。
+func (a *App) PrefClear() error { return a.eng.ClearPrefs() }
 
 // SettingsGet 读设置。
 func (a *App) SettingsGet() *settings.Settings { return a.set }

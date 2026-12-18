@@ -156,6 +156,8 @@ body {
 .rv-btn-danger:hover:not(:disabled) { background: var(--rv-oxidize); color: var(--rv-ink-deep); }
 
 .rv-btn-ok { border-color: var(--rv-ok); color: var(--rv-ok); }
+.rv-btn-success { border-color: var(--rv-ok); color: var(--rv-ok); }
+.rv-btn-success:hover:not(:disabled) { background: var(--rv-oxidize); color: var(--rv-ink-deep); }
 .rv-btn-ok:hover:not(:disabled) { background: var(--rv-oxidize); color: var(--rv-ink-deep); }
 
 /* ---- 标签 ---- */

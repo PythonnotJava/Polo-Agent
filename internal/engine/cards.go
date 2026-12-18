@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"polo-agent/internal/agent"
+	"polo-agent/internal/prefs"
 	"polo-agent/internal/protocol"
 	"polo-agent/internal/store"
 	"polo-agent/internal/tools"
@@ -582,6 +583,21 @@ func (e *Engine) SetPref(key string, val any) error {
 	// 同步写回 preferences.json（prefs.Set 已写）
 	return nil
 }
+
+// DelPref 删掉一条偏好条目（镜像进 db：删完把整份偏好刷一遍）。
+func (e *Engine) DelPref(key string) error {
+	if err := e.prefs.Delete(key); err != nil {
+		return err
+	}
+	p := e.prefs.Get()
+	_ = e.st.SetPref("ask_policy", p.AskPolicy)
+	_ = e.st.SetPref("objection_policy", p.ObjectionPolicy)
+	_ = e.st.SetPref("notes", p.Notes)
+	return nil
+}
+
+// PrefEntries 返回条目化偏好（设置页用）。
+func (e *Engine) PrefEntries() []prefs.PrefEntry { return e.prefs.Entries() }
 
 // Prefs 返回偏好存储。
 func (e *Engine) Prefs() interface{ PromptSection() string } { return e.prefs }

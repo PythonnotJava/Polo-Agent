@@ -35,9 +35,12 @@ func (e *Engine) registerBuiltinTools() {
 	e.reg.Register(&watchRemoveTool{e: e})
 	e.reg.Register(&watchListTool{e: e})
 	e.reg.Register(&prefSetTool{e: e})
+	e.reg.Register(&prefAddTool{e: e})
+	e.reg.Register(&prefDeleteTool{e: e})
 	e.reg.Register(&skillReadTool{e: e})
 	e.reg.Register(&mcpActivateTool{e: e})
 	e.reg.Register(&spawnSubagentsTool{})
+	e.reg.Register(&runParallelTool{})
 }
 
 // ---- 控制类工具的 Spec 与占位 Execute ----
@@ -277,13 +280,17 @@ func (t *prefSetTool) ID() string { return "builtin.pref_set" }
 func (t *prefSetTool) Spec() tools.Spec {
 	return tools.Spec{
 		Name: "pref_set",
-		Description: "写偏好记忆（.agent/preferences.json）。key 例：ask_policy=never（以后别问阻塞问题）/ objection_policy=never / defaults.language / notes。" +
-			"什么时候用：用户说「以后别问了」「别再问我了」时；写前先确认一次。",
+		Description: "写一条偏好记忆（.agent/preferences.json，条目化）。key 只能是：" +
+			"ask_policy（值 default|never，never = 以后别弹阻塞反问）/ objection_policy（default|never）/ " +
+			"defaults.<名字>（如 defaults.language=zh-CN）/ note（追加一条备注，value 是那句话）。" +
+			"什么时候用：用户说「以后别问了」「都按中文来」这类明确偏好——不用等他开口说「记住」，你自己判断就写；写完一句带过。" +
+			"未知 key 会报错并列出可用键。",
 		Parameters: tools.SchemaOf(map[string]any{
-			"key":   tools.Str("偏好键，如 ask_policy"),
-			"value": tools.Str("值，如 never"),
+			"key":   tools.Str("偏好键：ask_policy | objection_policy | defaults.<名> | note"),
+			"value": tools.Str("值，如 never / zh-CN / 一句备注"),
 		}, "key", "value"),
-		ParallelSafe: false, ReadOnly: true, Class: string(protocol.ClassControl),
+		// 它写文件，所以 ReadOnly 必须是 false（以前写成 true，清单里显示「只读」，是错的）
+		ParallelSafe: false, ReadOnly: false, Class: string(protocol.ClassControl),
 	}
 }
 func (t *prefSetTool) Execute(ctx context.Context, call tools.Call) tools.Result {
@@ -297,9 +304,72 @@ func (t *prefSetTool) Execute(ctx context.Context, call tools.Call) tools.Result
 		val = strings.TrimSpace(s)
 	}
 	if err := t.e.SetPref(key, val); err != nil {
-		return tools.ErrorResult("TOOL_EXECUTION_FAILED", err.Error(), "")
+		return tools.ErrorResult("TOOL_EXECUTION_FAILED", err.Error(),
+			"可用键："+strings.Join(prefsKeyNames(), " | "))
 	}
 	return tools.OKResult(fmt.Sprintf("已写入偏好 %s；下个 Run 生效，重启仍在", key))
+}
+
+// prefAddTool 追加一条备注（条目化偏好里最常用的那条路：不需要记 key）。
+type prefAddTool struct{ e *Engine }
+
+func (t *prefAddTool) ID() string { return "builtin.pref_add" }
+func (t *prefAddTool) Spec() tools.Spec {
+	return tools.Spec{
+		Name: "pref_add",
+		Description: "往偏好记忆里追加一条「备注」条目（比 pref_set 更省事：不用管 key）。" +
+			"适合记用户的长期要求：语言、语气、输出格式、别做什么。" +
+			"什么时候用：你判断某条要求以后还会用得上；或用户明确说「记住这点」。写完一句带过，别大段复述。",
+		Parameters: tools.SchemaOf(map[string]any{
+			"text": tools.Str("要记的那句话（一条一事，别写成段落）"),
+		}, "text"),
+		ParallelSafe: false, ReadOnly: false, Class: string(protocol.ClassControl),
+	}
+}
+func (t *prefAddTool) Execute(ctx context.Context, call tools.Call) tools.Result {
+	text, _ := call.Args["text"].(string)
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return tools.ErrorResult("INVALID_ARGS", "text 不能为空", `{"text":"用户希望回答用中文"}`)
+	}
+	if err := t.e.SetPref("note", text); err != nil {
+		return tools.ErrorResult("TOOL_EXECUTION_FAILED", err.Error(), "")
+	}
+	return tools.OKResult("已记下这条偏好备注：" + text)
+}
+
+// prefDeleteTool 删掉一条偏好条目。
+type prefDeleteTool struct{ e *Engine }
+
+func (t *prefDeleteTool) ID() string { return "builtin.pref_delete" }
+func (t *prefDeleteTool) Spec() tools.Spec {
+	return tools.Spec{
+		Name: "pref_delete",
+		Description: "删掉一条偏好条目。key 用系统提示 PREFERENCES 段里显示的标识：" +
+			"ask_policy / objection_policy（删 = 恢复 default）/ defaults.<名> / note.<序号>。" +
+			"什么时候用：用户说「不用记这条了」「恢复默认吧」。",
+		Parameters: tools.SchemaOf(map[string]any{
+			"key": tools.Str("要删的条目：defaults.language | note.1 | ask_policy …"),
+		}, "key"),
+		ParallelSafe: false, ReadOnly: false, Class: string(protocol.ClassControl),
+	}
+}
+func (t *prefDeleteTool) Execute(ctx context.Context, call tools.Call) tools.Result {
+	key, _ := call.Args["key"].(string)
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return tools.ErrorResult("INVALID_ARGS", "需要 key", "")
+	}
+	if err := t.e.DelPref(key); err != nil {
+		return tools.ErrorResult("TOOL_EXECUTION_FAILED", err.Error(),
+			"可用键："+strings.Join(prefsKeyNames(), " | "))
+	}
+	return tools.OKResult("已删除偏好条目 " + key)
+}
+
+// prefsKeyNames 是可用键提示。
+func prefsKeyNames() []string {
+	return []string{"ask_policy", "objection_policy", "defaults.<名>", "note"}
 }
 
 type skillReadTool struct{ e *Engine }

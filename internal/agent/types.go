@@ -204,7 +204,7 @@ var capabilityTools = map[string]bool{
 	"fs_read": true, "fs_write": true, "fs_delete": true,
 	"fs_list": true, "fs_search": true, "shell_exec": true,
 	"shell_exec_background": true, "skill_read": true,
-	"mcp_activate": true, "spawn_subagents": true,
+	"mcp_activate": true, "spawn_subagents": true, "run_parallel": true,
 }
 
 // IsCapabilityTool 判断工具是否是能力工具（受 self_check 门禁）。

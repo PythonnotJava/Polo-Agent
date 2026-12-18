@@ -124,4 +124,8 @@ type Runtime interface {
 
 	// PathExists 判断工作区相对路径是否已存在（fs_write 覆盖判定）。
 	PathExists(rel string) bool
+
+	// RunParallel 跑一批并行子任务（工作池 + 抢占式队列）。
+	// 返回 (结果文本, outcome)；outcome 语义同 runOne 的第二个返回值。
+	RunParallel(ctx context.Context, runID, callID string, args map[string]any) (string, string)
 }

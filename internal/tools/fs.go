@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
+
+	goriggrep "github.com/startvibecoding/go-ripgrep"
 
 	"polo-agent/internal/protocol"
 	"polo-agent/internal/workspace"
@@ -233,84 +233,107 @@ func (t *FSList) Execute(ctx context.Context, call Call) Result {
 	return OKResult(out)
 }
 
-// FSSearch 正则搜内容。
+// FSSearch 用 go-ripgrep 搜文件内容（.gitignore 感知、glob 支持 **、并发）。
 type FSSearch struct{ Ws *workspace.Workspace }
 
 func (t *FSSearch) ID() string { return "builtin.fs.search" }
 func (t *FSSearch) Spec() Spec {
 	return Spec{
-		Name:        "fs_search",
-		Description: "用正则搜工作区文件内容，返回 path:line: text（上限 200 条）。什么时候用：找某个符号/字符串在哪；什么时候别用：想读整个文件用 fs_read。会自动跳过 .agent/.git/node_modules 与二进制文件。",
-		Parameters:  schemaOf(map[string]any{"pattern": str("正则表达式"), "glob": str("文件名过滤，如 *.go（可选）")}, "pattern"),
+		Name: "fs_search",
+		Description: "用正则（或字面量）搜工作区文件内容，返回 path:line: text（默认上限 200 条）。" +
+			"什么时候用：找某个符号/字符串在哪；什么时候别用：想读整个文件用 fs_read。" +
+			"遵守 .gitignore（dist/vendor 这类不会白搜），自动跳过 .agent 与二进制文件；" +
+			"glob 支持 **（如 **/*.go、!**/test*）；case_insensitive=true 忽略大小写；fixed=true 当普通字符串搜（更快、不用转义）。",
+		Parameters: schemaOf(map[string]any{
+			"pattern":          str("正则表达式（fixed=true 时是普通字符串）"),
+			"glob":            str("文件名过滤，支持 **（如 **/*.go）；多个用逗号隔开，! 开头表示排除"),
+			"case_insensitive": boolean("忽略大小写（默认 false）"),
+			"fixed":            boolean("按普通字符串搜而不是正则（默认 false）"),
+			"include_hidden":   boolean("连隐藏文件/目录一起搜（默认 false，默认跳过）"),
+			"context":          num("每条命中前后的上下文行数（默认 0）"),
+			"limit":            num("最多返回多少条命中（默认 200，上限 2000）"),
+		}, "pattern"),
 		ParallelSafe: true, ReadOnly: true, Class: string(protocol.ClassCapability),
 	}
 }
+
 func (t *FSSearch) Execute(ctx context.Context, call Call) Result {
 	pat, ok := argStr(call, "pattern")
 	if !ok || pat == "" {
 		return ErrorResult("INVALID_ARGS", "缺少 pattern 参数", "")
 	}
 	glob, _ := argStr(call, "glob")
-	re, err := regexp.Compile(pat)
-	if err != nil {
-		return ErrorResult("INVALID_ARGS", "正则不合法: "+err.Error(), "")
+	ci, _ := argBool(call, "case_insensitive")
+	fixed, _ := argBool(call, "fixed")
+	hidden, _ := argBool(call, "include_hidden")
+	ctxLines, _ := argInt(call, "context")
+	limit, _ := argInt(call, "limit")
+	if limit <= 0 {
+		limit = maxSearchHits
 	}
+	if limit > 2000 {
+		limit = 2000
+	}
+	if ctxLines < 0 {
+		ctxLines = 0
+	}
+	if ctxLines > 10 {
+		ctxLines = 10
+	}
+	// glob 用逗号分隔，支持 ! 排除（ripgrep -g 语义）
+	var globs []string
+	for _, g := range strings.Split(glob, ",") {
+		if g = strings.TrimSpace(g); g != "" {
+			globs = append(globs, g)
+		}
+	}
+
+	opts := goriggrep.Options{
+		Pattern:         pat,
+		IsFixed:         fixed,
+		CaseInsensitive: ci,
+		Hidden:          hidden,
+		Globs:           globs,
+		BeforeContext:    ctxLines,
+		AfterContext:    ctxLines,
+		MaxCount:        0,
+		Threads:         0, // 0 = runtime.NumCPU()
+	}
+	ch, err := goriggrep.Search(ctx, []string{t.Ws.Root}, opts)
+	if err != nil {
+		return ErrorResult("INVALID_ARGS", "搜索参数不合法: "+err.Error(), "")
+	}
+
 	hits := []string{}
-	filepath.WalkDir(t.Ws.Root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
+	truncated := false
+	for res := range ch {
+		rel := res.Path
+		if r, err := filepath.Rel(t.Ws.Root, res.Path); err == nil {
+			rel = filepath.ToSlash(r)
 		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		name := d.Name()
-		if d.IsDir() {
-			if name == ".agent" || name == ".git" || name == "node_modules" {
-				return filepath.SkipDir
+		for _, m := range res.Matches {
+			if len(hits) >= limit {
+				truncated = true
+				break
 			}
-			return nil
-		}
-		if len(hits) >= maxSearchHits {
-			return filepath.SkipAll
-		}
-		if glob != "" {
-			if ok, _ := filepath.Match(glob, name); !ok {
-				return nil
+			// 上下文行保留原样（缩进有意义），命中行 trim 掉首尾空白
+			line := m.Line
+			if !m.IsContext {
+				line = strings.TrimSpace(line)
 			}
+			line = truncate(strings.TrimRight(line, "\r"), 300)
+			hits = append(hits, fmt.Sprintf("%s:%d: %s", rel, m.LineNum, line))
 		}
-		raw, err := os.ReadFile(path)
-		if err != nil || len(raw) == 0 || isBinary(raw) {
-			return nil
+		if truncated {
+			break
 		}
-		rel := t.Ws.Rel(path)
-		for i, line := range strings.Split(string(raw), "\n") {
-			if re.MatchString(line) {
-				hits = append(hits, fmt.Sprintf("%s:%d: %s", rel, i+1, strings.TrimSpace(truncate(line, 300))))
-				if len(hits) >= maxSearchHits {
-					return filepath.SkipAll
-				}
-			}
-		}
-		return nil
-	})
-	out := fmt.Sprintf("<tool_result source=\"fs_search\" pattern=\"%s\" count=\"%d\">\n%s\n</tool_result>", pat, len(hits), strings.Join(hits, "\n"))
-	if len(hits) >= maxSearchHits {
-		out += "\n[已达 200 条上限，请缩小范围]"
+	}
+	out := fmt.Sprintf("<tool_result source=\"fs_search\" pattern=\"%s\" count=\"%d\">\n%s\n</tool_result>",
+		pat, len(hits), strings.Join(hits, "\n"))
+	if truncated {
+		out += fmt.Sprintf("\n[已达 %d 条上限，请缩小范围或加 glob]", limit)
 	}
 	return OKResult(out)
-}
-
-func isBinary(b []byte) bool {
-	n := len(b)
-	if n > 512 {
-		n = 512
-	}
-	for i := 0; i < n; i++ {
-		if b[i] == 0 {
-			return true
-		}
-	}
-	return false
 }
 
 func truncate(s string, max int) string {

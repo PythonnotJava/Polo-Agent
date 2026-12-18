@@ -5,7 +5,10 @@ package prefs
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -25,6 +28,103 @@ type Store struct {
 	p    Prefs
 	// OnChange 变更回调（用于镜像进 db）。
 	OnChange func(Prefs)
+}
+
+// PrefEntry 是一条偏好条目（给 UI 的「条目」视图：一行一条，可删）。
+type PrefEntry struct {
+	// Key 是稳定标识，删除时回传它：ask_policy | objection_policy | defaults.<k> | note.<i>
+	Key   string `json:"key"`
+	Kind  string `json:"kind"` // policy | default | note
+	Label string `json:"label"`
+	Value string `json:"value"`
+}
+
+// KeyNames 是允许的固定键（未知键报错时提示用）。
+var KeyNames = []string{"ask_policy", "objection_policy", "defaults.<名>", "note"}
+
+// Entries 把偏好拍平成条目列表（设置页用：不再显示一坨 JSON）。
+func (s *Store) Entries() []PrefEntry {
+	p := s.Get()
+	out := []PrefEntry{
+		{Key: "ask_policy", Kind: "policy", Label: "反问策略", Value: p.AskPolicy},
+		{Key: "objection_policy", Kind: "policy", Label: "反驳策略", Value: p.ObjectionPolicy},
+	}
+	ks := make([]string, 0, len(p.Defaults))
+	for k := range p.Defaults {
+		ks = append(ks, k)
+	}
+	sort.Strings(ks)
+	for _, k := range ks {
+		out = append(out, PrefEntry{
+			Key: "defaults." + k, Kind: "default", Label: k, Value: fmtValue(p.Defaults[k]),
+		})
+	}
+	for i, n := range p.Notes {
+		out = append(out, PrefEntry{
+			Key: fmt.Sprintf("note.%d", i), Kind: "note",
+			Label: "备注 " + strconv.Itoa(i+1), Value: n,
+		})
+	}
+	return out
+}
+
+// Delete 删掉一条偏好条目。
+//   - ask_policy / objection_policy → 恢复成 default
+//   - defaults.<k>                  → 删掉这个键
+//   - note.<i>                      → 删掉这条备注（越界报错，不静默）
+func (s *Store) Delete(key string) error {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return errors.New("pref_delete: key 为空")
+	}
+	s.mu.Lock()
+	switch {
+	case key == "ask_policy":
+		s.p.AskPolicy = "default"
+	case key == "objection_policy":
+		s.p.ObjectionPolicy = "default"
+	case strings.HasPrefix(key, "defaults."):
+		k := strings.TrimPrefix(key, "defaults.")
+		if _, ok := s.p.Defaults[k]; !ok {
+			s.mu.Unlock()
+			return fmt.Errorf("没有这条偏好: %s", key)
+		}
+		delete(s.p.Defaults, k)
+	case strings.HasPrefix(key, "note."):
+		i, err := strconv.Atoi(strings.TrimPrefix(key, "note."))
+		if err != nil || i < 0 || i >= len(s.p.Notes) {
+			s.mu.Unlock()
+			return fmt.Errorf("没有这条备注: %s", key)
+		}
+		s.p.Notes = append(s.p.Notes[:i], s.p.Notes[i+1:]...)
+	default:
+		s.mu.Unlock()
+		return fmt.Errorf("未知偏好键 %q；可用: %s", key, strings.Join(KeyNames, " | "))
+	}
+	snap := s.snapshotLocked()
+	s.mu.Unlock()
+	if err := s.save(); err != nil {
+		return err
+	}
+	if s.OnChange != nil {
+		s.OnChange(snap)
+	}
+	return nil
+}
+
+// fmtValue 把任意值渲染成一行文字（UI 显示 + 提示词里也用它）。
+func fmtValue(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case nil:
+		return ""
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprintf("%v", v)
+	}
+	return string(b)
 }
 
 // Default 返回默认偏好。
@@ -98,14 +198,19 @@ func (s *Store) Set(key string, value any) error {
 			return errors.New("objection_policy 只能是 default 或 never")
 		}
 		s.p.ObjectionPolicy = v
-	case "notes":
+	case "notes", "note":
 		switch v := value.(type) {
 		case string:
+			v = strings.TrimSpace(v)
+			if v == "" {
+				s.mu.Unlock()
+				return errors.New("note 不能是空字符串")
+			}
 			s.p.Notes = append(s.p.Notes, v)
 		case []any:
 			out := []string{}
 			for _, x := range v {
-				if str, ok := x.(string); ok {
+				if str, ok := x.(string); ok && strings.TrimSpace(str) != "" {
 					out = append(out, str)
 				}
 			}
@@ -114,19 +219,29 @@ func (s *Store) Set(key string, value any) error {
 			s.mu.Unlock()
 			return errors.New("notes 需要 string 或 []string")
 		}
+	case "defaults":
+		// 整个 defaults 一次写掉（APP / 手改场景）
+		m, ok := value.(map[string]any)
+		if !ok {
+			s.mu.Unlock()
+			return errors.New("defaults 需要对象（map）")
+		}
+		s.p.Defaults = m
 	default:
 		if strings.HasPrefix(key, "defaults.") {
 			k := strings.TrimPrefix(key, "defaults.")
+			if strings.TrimSpace(k) == "" {
+				s.mu.Unlock()
+				return errors.New("defaults. 后面要有名字")
+			}
 			if s.p.Defaults == nil {
 				s.p.Defaults = map[string]any{}
 			}
 			s.p.Defaults[k] = value
 		} else {
-			// 未知 key：仍写入 defaults 以免丢失
-			if s.p.Defaults == nil {
-				s.p.Defaults = map[string]any{}
-			}
-			s.p.Defaults[key] = value
+			// 未知 key：以前会静默塞进 defaults（对行为零影响、极难排查）。现在报错 + 给出可用键。
+			s.mu.Unlock()
+			return fmt.Errorf("未知偏好键 %q；可用: %s", key, strings.Join(KeyNames, " | "))
 		}
 	}
 	snap := s.snapshotLocked()
@@ -188,11 +303,17 @@ func (s *Store) PromptSection() string {
 	sb.WriteString("- ask_policy: " + p.AskPolicy + "\n")
 	sb.WriteString("- objection_policy: " + p.ObjectionPolicy + "\n")
 	if len(p.Defaults) > 0 {
-		b, _ := json.Marshal(p.Defaults)
-		sb.WriteString("- defaults: " + string(b) + "\n")
+		ks := make([]string, 0, len(p.Defaults))
+		for k := range p.Defaults {
+			ks = append(ks, k)
+		}
+		sort.Strings(ks)
+		for _, k := range ks {
+			sb.WriteString("- " + k + ": " + fmtValue(p.Defaults[k]) + "\n")
+		}
 	}
-	for _, n := range p.Notes {
-		sb.WriteString("- note: " + n + "\n")
+	for i, n := range p.Notes {
+		sb.WriteString("- note(" + strconv.Itoa(i+1) + "): " + n + "\n")
 	}
 	sb.WriteString("说明：ask_policy=never 时不要弹阻塞反问（改用带默认假设直接做，并在回复开头写明假设）；objection_policy=never 时不要弹阻塞反驳卡（只在回复里写一句提醒）。\n")
 	return sb.String()

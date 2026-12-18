@@ -70,7 +70,7 @@ func (e *Engine) chatModelName() string { return e.chatModelCard().Model }
 // 注意 raise_objection 必须在里面 —— 对话轨的职责之一就是「承载反问卡 / 反驳卡」，
 // 少了它模型只能拿 ask_user 顶替，用户永远看不到反驳卡。
 var chatWhitelist = []string{
-	"route_message", "run_list", "run_inspect", "pref_set",
+	"route_message", "run_list", "run_inspect", "pref_set", "pref_add", "pref_delete",
 	"watch_add", "watch_remove", "watch_list", "ask_user", "raise_objection",
 }
 

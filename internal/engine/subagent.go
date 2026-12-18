@@ -29,6 +29,22 @@ func (e *Engine) spawnSubAgents(ctx context.Context, parentRunID string, tasks [
 	return results
 }
 
+// subAgentSpec 造子 Agent 的 AgentSpec：同内核、更窄的权限。
+// 抽出来是为了能被测试直接断言（「子 Agent 被收窄了哪些」是契约，不是口头承诺）。
+func (e *Engine) subAgentSpec(task agent.SubTask) agent.AgentSpec {
+	return agent.AgentSpec{
+		Role:              protocol.RoleSub,
+		Model:             e.mainModelName(),
+		Budget:            agent.SubBudget(),
+		MaxTurns:          12,
+		Timeout:           180 * time.Second,
+		RequiresSelfCheck: false, // 子 Agent 免 self_check 门禁
+		AllowAskUser:      false, // 不能弹卡片
+		AllowSpawn:        false, // 深度 ≤1
+		SystemPrompt:      agent.BuildSubPrompt(task.Task, task.Context, task.Constraints, task.Deliverable, task.Acceptance, e.ws.Root),
+	}
+}
+
 // runSubAgent 跑一个子 Agent。
 func (e *Engine) runSubAgent(ctx context.Context, parentRunID string, task agent.SubTask) agent.SubResult {
 	start := time.Now()
@@ -57,17 +73,7 @@ func (e *Engine) runSubAgent(ctx context.Context, parentRunID string, task agent
 	sctx, cancel := context.WithTimeout(ctx, 180*time.Second)
 	defer cancel()
 
-	spec := agent.AgentSpec{
-		Role:              protocol.RoleSub,
-		Model:             e.mainModelName(),
-		Budget:            agent.SubBudget(),
-		MaxTurns:          12,
-		Timeout:           180 * time.Second,
-		RequiresSelfCheck: false, // 子 Agent 免 self_check 门禁
-		AllowAskUser:      false, // 不能弹卡片
-		AllowSpawn:        false, // 深度 ≤1
-		SystemPrompt:      agent.BuildSubPrompt(task.Task, task.Context, task.Constraints, task.Deliverable, task.Acceptance, e.ws.Root),
-	}
+	spec := e.subAgentSpec(task)
 	rt := &runtimeImpl{e: e, role: protocol.RoleSub, runID: parentRunID, whitelist: subWhitelist}
 	eng := agent.NewEngine(spec, rt, e.llm)
 	eng.RunID = parentRunID
@@ -114,7 +120,7 @@ func (e *Engine) runSubAgent(ctx context.Context, parentRunID string, task agent
 }
 
 // subWhitelist 是子 Agent 的工具白名单（只读）。
-var subWhitelist = []string{"fs_read", "fs_list", "fs_search", "self_check", "mcp__"}
+var subWhitelist = []string{"fs_read", "fs_list", "fs_search", "self_check", "run_parallel", "mcp__"}
 
 func taskPrompt(t agent.SubTask) string {
 	b, _ := json.MarshalIndent(map[string]any{

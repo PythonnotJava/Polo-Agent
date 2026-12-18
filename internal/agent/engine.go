@@ -380,6 +380,8 @@ func (e *Engine) runOne(ctx context.Context, tc ToolCall, budget *Budget) (strin
 		return e.doMCPActivate(ctx, tc, args)
 	case "spawn_subagents":
 		return e.doSpawn(ctx, tc, args)
+	case "run_parallel":
+		return e.RT.RunParallel(ctx, e.RunID, callID, args)
 	default:
 		// 普通工具：engine 层执行
 		res := e.RT.ExecuteTool(ctx, e.RunID, tools.Call{ID: callID, Name: tc.Name, Args: args})
@@ -389,7 +391,7 @@ func (e *Engine) runOne(ctx context.Context, tc ToolCall, budget *Budget) (strin
 
 func subAllowed(name string) bool {
 	switch name {
-	case "fs_read", "fs_list", "fs_search", "self_check":
+	case "fs_read", "fs_list", "fs_search", "self_check", "run_parallel":
 		return true
 	}
 	if strings.HasPrefix(name, "mcp__") {

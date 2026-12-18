@@ -264,7 +264,7 @@ terminal：轨道 `#0D141B` + 滑块 `#1F2937` + hover `#4AF626` 绿）。
 <workspace>/
   .agent/
     config.json          # 工作区级配置（approvalMode / watchers）
-    preferences.json     # 偏好记忆（ask_policy / objection_policy / defaults / notes）
+    preferences.json     # 偏好记忆（条目化：ask_policy / objection_policy / defaults.* / notes；用户和 Agent 都能改）
     state.db             # SQLite（纯 Go 驱动，无 CGO）：12 张表 + events 可重放
     .gitignore           # 只忽略 state.db / logs / tmp / lock
     .skill/<name>/SKILL.md  # 技能（自己丢进来；frontmatter 里读 name + description）
@@ -293,6 +293,49 @@ description: 从 PDF 里提取文本与表格
 ```
 
 有 `name` 就用它；没写 `name` 就用目录名兜底。不检查字符集、不限制字数。
+
+## 偏好记忆（条目化，用户和 Agent 都能改）
+
+`.agent/preferences.json`，设置页「偏好记忆」是一行一条的**条目列表**（不是一坨 JSON）：
+每条能单独删，「清空全部」是真清（defaults + notes + 策略全恢复默认）。
+
+| 条目 | 谁写 | 效果 |
+| --- | --- | --- |
+| `ask_policy` = default / never | 用户、Agent | `never` → 不再弹阻塞反问，直接带默认假设干 |
+| `objection_policy` = default / never | 用户、Agent | `never` → 反驳只提醒，不弹阻断卡 |
+| `defaults.<名>` = 任意值 | 用户、Agent | 写进系统提示的偏好（如 `language: zh-CN`） |
+| `note.<序号>` = 一句话 | 用户、Agent | 长期要求/习惯，一条一事 |
+
+写入口：
+- **用户**：设置页「+ 记一条」（走自绘 prompt）、每条右侧「删除」、「清空全部」
+- **Agent**：`pref_add("一句话")` 追加备注 / `pref_set(key, value)` 改开关 / `pref_delete(key)` 删条目
+  —— 系统提示明确教了「**不用等用户说『记住』**，你判断以后还用得上就 `pref_add`」，
+  写完一句带过（「记下了」）；未知 key 会报错并列出可用键（不再静默塞进 defaults）
+
+## 并行工具调用（run_parallel）
+
+一次调用里并行跑多条互不依赖的工具——用「工作池」而不是固定分片：
+
+- 并发度 = **CPU 核数 × 2**（上限 64），`jobs` 最多 64 条
+- **抢占式队列**：谁先跑完谁补下一条，慢任务不会拖住别人
+- 只允许「**并行安全 + 只读 + 无需审批**」的工具（`fs_read` / `fs_list` / `fs_search` / `run_list` / …）；
+  任一 job 不合规就**整批拒绝**（静默跳过会让模型误以为它跑了）
+- 每个 job 结果截到 2000 字、整批 24000 字 —— 模型拿到的是结论，不是中间数据
+- 子 Agent 也能用 `run_parallel`，内层照样过「子 Agent 只读」那道闸
+
+## 搜索（fs_search 走 go-ripgrep）
+
+`fs_search` 换成纯 Go 的 `github.com/startvibecoding/go-ripgrep`（**不是内置 ripgrep.exe**，无 CGO）：
+
+| 能力 | 以前 | 现在 |
+| --- | --- | --- |
+| `.gitignore` | 不看（dist/vendor 照搜） | ✅ 遵守 |
+| glob | `filepath.Match`，不认 `**` | ✅ `**` + `!` 排除，逗号分隔多模式 |
+| 大小写 / 字面量 | ❌ | ✅ `case_insensitive` / `fixed` |
+| 上下文行 | ❌ | ✅ `context`（命中前后各 N 行） |
+| 隐藏文件 | 全搜 | 默认跳过，`include_hidden` 才搜 |
+| 并发 | 单 goroutine | ✅ 按核数并发 |
+| 二进制 | 自己写 NUL 启发式 | ✅ 库内判 |
 
 ## 三条性格（都是机制，不是口号）
 
@@ -327,7 +370,7 @@ description: 从 PDF 里提取文本与表格
 
 ## 三条轨道
 
-- **L0 对话轨**（`chat`）：常驻，2 秒内必回。只有控制类工具（`route_message` / `run_list` / `run_inspect` / `pref_set` / `watch_*`），**不能调能力工具**（会被 `CHAT_LANE_FORBIDDEN` 拒）。路由七处置：`answer_now / chat / steer / interject / new_run / queue / clarify`。判断以模型为主，规则兜底。
+- **L0 对话轨**（`chat`）：常驻，2 秒内必回。只有控制类工具（`route_message` / `run_list` / `run_inspect` / `pref_set` / `pref_add` / `pref_delete` / `watch_*`），**不能调能力工具**（会被 `CHAT_LANE_FORBIDDEN` 拒）。路由七处置：`answer_now / chat / steer / interject / new_run / queue / clarify`。判断以模型为主，规则兜底。
 - **L1 任务轨**（`task`）：0..N 个 Run，各自 goroutine + 独立 transcript / budget / ctx / inbox。并发上限 `maxConcurrentRuns`（默认 2），超了排队。安全点三处：每次 LLM 调用前、每次工具调用前、一批结果回填后。
 - **L2 监听轨**（`watch`）：fsnotify 文件 / 定时 / MCP 通知。**不耗 LLM**；先合并（debounce，默认 2s）再限流（每 watcher ≤1 次唤醒/分钟）。
 

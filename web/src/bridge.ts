@@ -21,6 +21,9 @@ interface GoBridge {
   Watchers?(): Promise<WatcherConfig[]>;
   PrefSet?(key: string, value: any): Promise<void>;
   PrefGet?(): Promise<any>;
+  PrefEntries?(): Promise<any[]>;
+  PrefDelete?(key: string): Promise<void>;
+  PrefClear?(): Promise<void>;
   SettingsGet?(): Promise<any>;
   SettingsSet?(patch: string): Promise<void>;
   History?(sessionId: string): Promise<any>;
@@ -93,6 +96,9 @@ export const api = {
   watchers: () => call('Watchers'),
   prefSet: (key: string, value: any) => call('PrefSet', key, value),
   prefGet: () => call('PrefGet'),
+  prefEntries: () => call('PrefEntries'),
+  prefDelete: (key: string) => call('PrefDelete', key),
+  prefClear: () => call('PrefClear'),
   settingsGet: () => call('SettingsGet'),
   settingsSet: (patch: string) => call('SettingsSet', patch),
   history: (sessionId: string) => call('History', sessionId),
