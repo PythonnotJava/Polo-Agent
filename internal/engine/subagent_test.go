@@ -33,8 +33,9 @@ func TestSubAgentSpecIsNarrower(t *testing.T) {
 	if got := rt.parallelWhyNot("spawn_subagents"); got == "" {
 		t.Fatal("子 Agent 不该允许 spawn_subagents")
 	}
-	if got := rt.parallelWhyNot("run_parallel"); got == "" {
-		t.Fatal("run_parallel 在子 Agent 里应被拒（它本身 ParallelSafe=false）")
+	// 主 Agent 现在能并行写，但子 Agent 仍然只读 —— 这是一条独立的闸
+	if got := rt.parallelWhyNot("fs_write"); got == "" {
+		t.Fatal("子 Agent 的 run_parallel 不该允许 fs_write")
 	}
 }
 

@@ -119,7 +119,7 @@ func TestRunParallelConcurrency(t *testing.T) {
 	t.Logf("8 个子任务耗时 %v（并发度 %d）", el, parallelWorkers())
 }
 
-// 写工具 / 需要审批的工具 / 控制工具 都不能进 run_parallel（整批拒绝）。
+// 控制类 / 未注册 / 越权的工具不能进 run_parallel（整批拒绝）。
 func TestRunParallelRejectsUnsafeTools(t *testing.T) {
 	e, _ := newTestEngine(t, map[string]string{"a.md": "x\n"})
 	rt := newRT(e)
@@ -129,11 +129,11 @@ func TestRunParallelRejectsUnsafeTools(t *testing.T) {
 		job  map[string]any
 		want string
 	}{
-		{"fs_write 不是并行安全", map[string]any{"tool": "fs_write", "args": map[string]any{"path": "n.md", "content": "x"}}, "不是并行安全"},
-		{"shell_exec 不可并行", map[string]any{"tool": "shell_exec", "args": map[string]any{"command": "echo hi"}}, "不是并行安全"},
-		{"fs_delete 不可并行", map[string]any{"tool": "fs_delete", "args": map[string]any{"path": "a.md"}}, "不是并行安全"},
 		{"未知工具", map[string]any{"tool": "no_such_tool", "args": map[string]any{}}, "未注册"},
-		{"pref_set 不是并行安全", map[string]any{"tool": "pref_set", "args": map[string]any{"key": "note", "value": "x"}}, "不是并行安全"},
+		{"pref_set 是控制类", map[string]any{"tool": "pref_set", "args": map[string]any{"key": "note", "value": "x"}}, "控制类"},
+		{"self_check 是控制类", map[string]any{"tool": "self_check", "args": map[string]any{"kind": "solve"}}, "控制类"},
+		{"ask_user 是控制类", map[string]any{"tool": "ask_user", "args": map[string]any{"question": "?"}}, "控制类"},
+		{"watch_list 是控制类", map[string]any{"tool": "watch_list", "args": map[string]any{}}, "控制类"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -150,6 +150,152 @@ func TestRunParallelRejectsUnsafeTools(t *testing.T) {
 				t.Fatalf("错误信息应提到 %q:\n%s", c.want, out)
 			}
 		})
+	}
+}
+
+// 写 / 删也能并行 —— 只要路径不冲突。
+func TestRunParallelAllowsWriteAndDelete(t *testing.T) {
+	e, _ := newTestEngine(t, map[string]string{
+		"a.md":     "old A\n",
+		"todel.md": "bye\n",
+	})
+	rt := newRT(e)
+	out, oc := rt.RunParallel(context.Background(), "test-run", "c", map[string]any{
+		"jobs": []any{
+			map[string]any{"tool": "fs_write", "args": map[string]any{"path": "new1.md", "content": "1"}},
+			map[string]any{"tool": "fs_write", "args": map[string]any{"path": "new2.md", "content": "2"}},
+			map[string]any{"tool": "fs_delete", "args": map[string]any{"path": "todel.md"}},
+			map[string]any{"tool": "fs_read", "args": map[string]any{"path": "a.md"}},
+		},
+	})
+	if oc != "continue" {
+		t.Fatalf("outcome = %q", oc)
+	}
+	if !strings.Contains(out, "4/4 成功") {
+		t.Fatalf("写/删应能并行跑通:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(e.ws.Root, "new1.md")); err != nil {
+		t.Fatalf("new1.md 没写出来: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(e.ws.Root, "todel.md")); err == nil {
+		t.Fatal("todel.md 应已被删")
+	}
+}
+
+// 同一路径撞了 → 整批拒绝，并指出是哪两个 job。
+func TestRunParallelPathConflictRejected(t *testing.T) {
+	e, _ := newTestEngine(t, map[string]string{"a.md": "x\n"})
+	rt := newRT(e)
+
+	cases := []struct {
+		name string
+		jobs []any
+	}{
+		{"读+写同一路径", []any{
+			map[string]any{"tool": "fs_read", "args": map[string]any{"path": "a.md"}},
+			map[string]any{"tool": "fs_write", "args": map[string]any{"path": "a.md", "content": "y"}},
+		}},
+		{"写+写同一路径", []any{
+			map[string]any{"tool": "fs_write", "args": map[string]any{"path": "n.md", "content": "1"}},
+			map[string]any{"tool": "fs_write", "args": map[string]any{"path": "n.md", "content": "2"}},
+		}},
+		{"删+读同一路径", []any{
+			map[string]any{"tool": "fs_delete", "args": map[string]any{"path": "a.md"}},
+			map[string]any{"tool": "fs_read", "args": map[string]any{"path": "a.md"}},
+		}},
+		{"路径写法不同但同一个文件", []any{
+			map[string]any{"tool": "fs_read", "args": map[string]any{"path": "a.md"}},
+			map[string]any{"tool": "fs_write", "args": map[string]any{"path": "./a.md", "content": "y"}},
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			out, oc := rt.RunParallel(context.Background(), "test-run", "c", map[string]any{"jobs": c.jobs})
+			if oc != "continue" {
+				t.Fatalf("outcome = %q", oc)
+			}
+			if !strings.Contains(out, "冲突") {
+				t.Fatalf("应报冲突:\n%s", out)
+			}
+		})
+	}
+}
+
+// shell 能和「读」同批，但不能和「写」同批（命令字符串看不出会碰哪个文件）。
+func TestRunParallelShellWithWriteRejected(t *testing.T) {
+	e, _ := newTestEngine(t, map[string]string{"a.md": "x\n"})
+	rt := newRT(e)
+
+	// shell + write → 拒
+	out, _ := rt.RunParallel(context.Background(), "test-run", "c", map[string]any{
+		"jobs": []any{
+			map[string]any{"tool": "shell_exec", "args": map[string]any{"command": "echo hi"}},
+			map[string]any{"tool": "fs_write", "args": map[string]any{"path": "n.md", "content": "1"}},
+		},
+	})
+	if !strings.Contains(out, "既有 shell 又有") {
+		t.Fatalf("shell + 写 应被拒:\n%s", out)
+	}
+
+	// shell + read → 允许
+	out2, _ := rt.RunParallel(context.Background(), "test-run", "c2", map[string]any{
+		"jobs": []any{
+			map[string]any{"tool": "shell_exec", "args": map[string]any{"command": "echo hi"}},
+			map[string]any{"tool": "fs_read", "args": map[string]any{"path": "a.md"}},
+		},
+	})
+	if !strings.Contains(out2, "2/2 成功") {
+		t.Fatalf("shell + 读 应能跑:\n%s", out2)
+	}
+}
+
+// shell 是工作区级互斥：一个批次最多 1 条。
+func TestRunParallelMaxOneShell(t *testing.T) {
+	e, _ := newTestEngine(t, map[string]string{"a.md": "x\n"})
+	rt := newRT(e)
+	if r := rt.parallelWhyNot("shell_exec"); r != "" {
+		t.Fatalf("shell_exec 现在应能进队列: %s", r)
+	}
+	out, _ := rt.RunParallel(context.Background(), "test-run", "c", map[string]any{
+		"jobs": []any{
+			map[string]any{"tool": "shell_exec", "args": map[string]any{"command": "echo 1"}},
+			map[string]any{"tool": "shell_exec", "args": map[string]any{"command": "echo 2"}},
+		},
+	})
+	if !strings.Contains(out, "最多放 1 条") {
+		t.Fatalf("两条 shell 应被拒:\n%s", out)
+	}
+}
+
+// args 传成 JSON 字符串也要认（模型常这么干）。
+func TestRunParallelArgsAsJSONString(t *testing.T) {
+	e, _ := newTestEngine(t, map[string]string{"a.md": "AAA\n"})
+	rt := newRT(e)
+	out, oc := rt.RunParallel(context.Background(), "test-run", "c", map[string]any{
+		"jobs": []any{
+			map[string]any{"tool": "fs_read", "args": `{"path":"a.md"}`},
+		},
+	})
+	if oc != "continue" {
+		t.Fatalf("outcome = %q", oc)
+	}
+	if !strings.Contains(out, "AAA") || !strings.Contains(out, "1/1 成功") {
+		t.Fatalf("字符串 args 应被认:\n%s", out)
+	}
+}
+
+// run_parallel 的 schema：args 必须是 object 类型（不是 string）。
+func TestRunParallelSchemaArgsIsObject(t *testing.T) {
+	tool := &runParallelTool{}
+	b, _ := json.Marshal(tool.Spec().Parameters)
+	if !strings.Contains(string(b), `"args"`) {
+		t.Fatalf("schema 缺 args: %s", b)
+	}
+	if strings.Contains(string(b), `"args":{"description"`) {
+		t.Logf("schema: %s", b)
+	}
+	if !strings.Contains(string(b), `"type":"object"`) {
+		t.Fatalf("schema 里应有 object 类型: %s", b)
 	}
 }
 

@@ -30,3 +30,9 @@ func Arr(desc string, items any) map[string]any {
 func Obj(desc string, schema json.RawMessage) map[string]any {
 	return map[string]any{"type": "object", "description": desc, "properties": schema}
 }
+
+// AnyObj 是一个「任意结构的对象」属性（key 不固定，接受任意字段）。
+// 用于 run_parallel 的 args 这种「把参数原样转发给别的工具」的字段。
+func AnyObj(desc string) map[string]any {
+	return map[string]any{"type": "object", "description": desc, "additionalProperties": true}
+}
