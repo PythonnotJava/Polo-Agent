@@ -107,7 +107,7 @@ polo-agent/
     lane/              # 对话轨 prompt / 路由 / 调度（§5）
     llm/               # provider 适配：openai.go / anthropic.go / stream.go / fake.go
     tools/             # 注册表 + 内置工具（fs / shell / skill / mcp / control）
-    skill/             # SKILL.md 解析、索引、导入、校验
+    skill/             # SKILL.md 解析（只读 frontmatter 的 name + description）、索引
     mcp/               # 配置、客户端（stdio + HTTP）、激活表
     watch/             # 监听轨：文件 / MCP 通知 / 定时
     protocol/          # 事件与命令的 JSON 类型（单一事实源）
@@ -142,11 +142,11 @@ polo-agent/
     config.json          # 工作区级配置：version、watchers、审批模式、偏好引用
     state.db             # SQLite：会话、Run、消息、工具调用、自问、卡片、审批
     preferences.json     # 偏好记忆（§12.3）
-    skill/               # 导入的 Skill，每个子目录一个（默认，见 D1）
+    .skill/              # 放入的 Skill，每个子目录一个（见 D1）
       <skill-name>/
         SKILL.md
         scripts/ ...     # 可选
-    mcp/                 # 导入的 MCP 配置，每个 *.json 一台服务器
+    .mcp/                # 放入的 MCP 配置，每个 *.json 一台服务器
       <server-name>.json
     tmp/                 # 大输出落盘、临时文件
     logs/
@@ -157,7 +157,7 @@ polo-agent/
 
 - **幂等**：已存在的不覆盖、不删除；只补缺失项。用户删了 `.agent/`，下次打开重建。
 - 目录名只在 `internal/workspace` 定义一次（常量 `DirSkill`、`DirMCP` 等），其余地方引用。
-  默认 `.agent/skill` 与 `.agent/mcp`；若要保留点前缀 `.agent/.skill` / `.agent/.mcp`，只改常量（D1）。
+  实际用点前缀 `.agent/.skill` 与 `.agent/.mcp`（见 D1）；名字只在 `internal/workspace` 常量里定义。
 - 只在 `.agent/` 下写文件；不得在用户工作区根目录或其它地方创建文件。
 - **路径沙箱**：`fs_*` 的相对路径以工作区根为基准；`..` 逃逸、绝对路径逃逸、符号链接逃逸一律拒绝
   （`filepath.Clean` + 前后缀校验 + `EvalSymlinks` 后再校验）。
@@ -522,13 +522,13 @@ tags: [pdf, table]           # 可选
 # 正文：步骤、约束、示例、脚本用法
 ```
 
-**导入（UI「导入 Skill」）：** 选文件夹 / 选 zip / 直接拖入 `.agent/skill/`。
+**放入：** 直接把 `<name>/SKILL.md` 丢进 `.agent/.skill/`（无 UI 页面、无导入按钮）。
 
 - 校验 frontmatter 必有 `name`、`description` 且非空；不合法 → 拒绝并说清哪条不对。
 - 重名 → 让用户选：覆盖 / 跳过 / 重命名（不要静默覆盖）。
 - zip 安全：拒绝含 `..` 的条目；压缩 200 MB / 解压 500 MB 上限；不允许符号链接逃逸。
 - 导入后重建索引，刷新系统提示里的 skill 段（下轮生效）。
-- 删除 = 只删 `.agent/skill/<name>`；删前确认。
+- 删除 = 直接删 `.agent/.skill/<name>` 目录。
 - 变更检测：启动时扫描 + UI 手动刷新（v1 不做文件监听也可以）。
 - **来源标注**：索引里每条带 `source`（workspace / zip / 内置）；导入的 skill 视为**不可信内容**（§12.1）。
 
@@ -542,7 +542,7 @@ SKILL.md 缺失或解析失败 → 条目标 `error`，不静默跳过（UI 上�
 
 ## 7. MCP 系统
 
-`.agent/mcp/<server-name>.json`：
+`.agent/.mcp/<server-name>.json`：
 
 ```json
 {
@@ -822,7 +822,7 @@ budget.updated        turn.finished        error
   可点开改判（`route.override`）。
 - **插话**：被 `steer` 的消息在 Run 抽屉里以 `[用户插话]` 标签出现；`interject` 给一个明显的分隔线。
 - **对话流只放**：对话轨消息、三张卡、观察卡、完成/失败通知；**不放 Run 的逐 token 流**。
-- 页面：首次打开（工作区选择）、主界面（对话）、任务抽屉、技能管理、MCP 管理、监听管理、设置、关于。
+- 页面：首次打开（工作区选择）、主界面（对话）、任务抽屉、监听管理、设置、关于。**没有技能页 / MCP 页**（都只靠丢文件）。
 - 必备组件：`SelfCheckCard`、`ClarificationCard`、`ObjectionCard`、`ApprovalDialog`、`ToolCallCard`、
   `PhaseStrip`、`SubAgentBoard`、**`RunStrip`（运行条）**、**`RouteTag`（路由标签）**、
   **`ObservationCard`（观察卡）**、`RunDrawer`（实时流 + 插话）。
@@ -908,7 +908,7 @@ budget.updated        turn.finished        error
 
 ### A. 基础
 
-1. **工作区**：空目录打开后生成 `.agent/`、`.agent/skill/`、`.agent/mcp/`、`state.db`；
+1. **工作区**：空目录打开后生成 `.agent/`、`.agent/.skill/`、`.agent/.mcp/`、`state.db`；
    二次打开不改动任何已有文件（内容与 mtime 不变）。
 2. **headless**：`polo run --workspace <tmp> --message "读取 a.txt 并总结" --json` 输出 NDJSON 事件并正常结束；
    `--script` 可喂多消息脚本。
@@ -1000,7 +1000,7 @@ budget.updated        turn.finished        error
 
 | # | 决策 | 默认 | 备选 | 影响面 |
 |---|---|---|---|---|
-| D1 | 目录名 | `.agent/skill`、`.agent/mcp` | `.agent/.skill`、`.agent/.mcp`（原稿写法） | 只改 `internal/workspace` 常量 |
+| D1 | 目录名 | **已定：`.agent/.skill`、`.agent/.mcp`**（点前缀，原稿写法） | 早期的 `.agent/skill`、`.agent/mcp` 会在打开工作区时自动改名过来 | 只改 `internal/workspace` 常量 |
 | D2 | 桌面壳 | Wails v2 | Tauri v2 + Go sidecar | 入口与通信层 |
 | D3 | LLM 协议 | OpenAI 兼容 + Anthropic | 只做其中一个 | `internal/llm` |
 | D4 | 子 Agent 写权限 | 只读 | 可写（需独立 worktree） | 安全模型 |

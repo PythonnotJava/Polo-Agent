@@ -16,8 +16,8 @@ import (
 // 目录与文件名契约（唯一事实源）。
 const (
 	DirAgent   = ".agent"
-	DirSkill   = "skill"
-	DirMCP     = "mcp"
+	DirSkill   = ".skill"
+	DirMCP     = ".mcp"
 	DirTmp     = "tmp"
 	DirLogs    = "logs"
 	FileConfig = "config.json"
@@ -70,8 +70,36 @@ func Open(dir string) (*Workspace, error) {
 	return w, nil
 }
 
+// legacyDirs 是老版本用过的目录名（无点前缀）。打开工作区时一次性改名到新名字。
+var legacyDirs = map[string]string{
+	"skill": DirSkill, // .agent/skill   → .agent/.skill
+	"mcp":   DirMCP,   // .agent/mcp     → .agent/.mcp
+}
+
+// migrateLegacyDirs 把老的 .agent/skill、.agent/mcp 改名成 .agent/.skill、.agent/.mcp。
+// 只在「新目录不存在 && 老目录存在」时动，绝不会覆盖已有数据。
+func (w *Workspace) migrateLegacyDirs() error {
+	for oldName, newName := range legacyDirs {
+		oldPath := filepath.Join(w.AgentDir, oldName)
+		newPath := filepath.Join(w.AgentDir, newName)
+		if _, err := os.Stat(oldPath); err != nil {
+			continue // 老的没有：不用迁
+		}
+		if _, err := os.Stat(newPath); err == nil {
+			continue // 两个都在：不动（用户自己已经建了新的）
+		}
+		if err := os.Rename(oldPath, newPath); err != nil {
+			return fmt.Errorf("workspace.migrate: %s → %s 失败: %w", oldName, newName, err)
+		}
+	}
+	return nil
+}
+
 // ensure 只补缺失项，不覆盖已有内容（mtime 不变）。
 func (w *Workspace) ensure() error {
+	if err := w.migrateLegacyDirs(); err != nil {
+		return err
+	}
 	dirs := []string{
 		w.AgentDir,
 		filepath.Join(w.AgentDir, DirSkill),

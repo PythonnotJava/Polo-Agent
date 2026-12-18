@@ -9,7 +9,6 @@ import type {
   ObservationCard,
   RunInfo,
   SelfCheck,
-  SkillEntry,
   WatcherConfig,
   WorkspaceInfo,
 } from './protocol';
@@ -39,7 +38,6 @@ interface State {
   loadedSkills: string[];
   activatedMCP: string[];
   lastSelfCheck: SelfCheck | null;
-  skills: SkillEntry[];
   watchers: WatcherConfig[];
   prefs: any;
   settings: any;
@@ -52,7 +50,6 @@ interface State {
   setTheme: (t: 'retro' | 'terminal') => void;
   rememberWorkspace: (dir: string) => void;
   setSession: (id: string) => void;
-  setSkills: (s: SkillEntry[]) => void;
   setWatchers: (w: WatcherConfig[]) => void;
   setPrefs: (p: any) => void;
   setSettings: (s: any) => void;
@@ -83,7 +80,6 @@ export const useStore = create<State>((set, get) => ({
   loadedSkills: [],
   activatedMCP: [],
   lastSelfCheck: null,
-  skills: [],
   watchers: [],
   prefs: null,
   settings: null,
@@ -106,7 +102,6 @@ export const useStore = create<State>((set, get) => ({
       return { recentWorkspaces: list };
     }),
   setSession: (id) => set({ sessionId: id }),
-  setSkills: (s) => set({ skills: s }),
   setWatchers: (w) => set({ watchers: w }),
   setPrefs: (p) => set({ prefs: p }),
   setSettings: (s) => set({ settings: s }),

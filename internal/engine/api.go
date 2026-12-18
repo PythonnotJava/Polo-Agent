@@ -103,7 +103,7 @@ func ImportSkillZip(skillDir, zipPath, onConflict string) (*skill.ImportResult, 
 	return skill.ImportZip(skillDir, zipPath, onConflict)
 }
 
-// RemoveSkill 只删 .agent/skill/<name>。
+// RemoveSkill 只删 .agent/.skill/<name>。
 func RemoveSkill(skillDir, name string) error {
 	if strings.ContainsAny(name, `/\`) || name == ".." || name == "" {
 		return fmt.Errorf("非法 skill 名: %q", name)

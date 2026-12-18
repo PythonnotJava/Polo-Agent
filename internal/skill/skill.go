@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -17,15 +16,12 @@ import (
 	"polo-agent/internal/workspace"
 )
 
-// 校验常量。
+// 索引与导入的边界常量。
 const (
-	MaxDescLen    = 200
 	MaxIndexItems = 80
 	MaxZipSize    = 200 * 1024 * 1024 // 压缩 200MB
 	MaxUnzipSize  = 500 * 1024 * 1024 // 解压 500MB
 )
-
-var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,48}$`)
 
 // Meta 是 SKILL.md 的 frontmatter。
 type Meta struct {
@@ -58,41 +54,74 @@ type Skill struct {
 }
 
 // Parse 解析一个 SKILL.md 全文，返回 Meta 与正文。
-// frontmatter 形如：
 //
-//	---
-//	name: pdf-extract
-//	description: ...
-//	---
-//	正文...
+// 只做一件事：从 `---` 包起来的 frontmatter 里读出 name 和 description
+// （参考 RemindAI V2.0 的 parse_frontmatter：行式 key: value，宽松解析）。
+// 不校验 name 的字符集、不限制 description 长度 —— 写了什么就认什么。
 func Parse(raw string) (Meta, string, error) {
 	var m Meta
 	s := strings.TrimPrefix(raw, "\ufeff")
-	if !strings.HasPrefix(strings.TrimLeft(s, "\r\n\t "), "---") {
+	// frontmatter 必须是最开头的一行 ---（前面允许空行 / 空白）
+	trimmed := strings.TrimLeft(s, " \t\r\n")
+	if !strings.HasPrefix(trimmed, "---") {
 		return m, "", errors.New("缺少 frontmatter（文件必须以 --- 开头）")
 	}
-	idx := strings.Index(s, "---")
-	rest := s[idx+3:]
-	end := strings.Index(rest, "\n---")
-	if end < 0 {
+	body0 := trimmed[len("---"):]
+	// 找结束行 ---（或 ...）
+	lines := strings.Split(body0, "\n")
+	endAt := -1
+	for i, ln := range lines {
+		t := strings.TrimSpace(ln)
+		if i == 0 && t != "" {
+			// 第一行 --- 后面还有内容（`---name: x` 这种写法）→ 不算合法 frontmatter 起始
+			return m, "", errors.New("frontmatter 起始行 --- 后面不能有内容")
+		}
+		if t == "---" || t == "..." {
+			endAt = i
+			break
+		}
+	}
+	if endAt < 0 {
 		return m, "", errors.New("frontmatter 没有结束的 ---")
 	}
-	fm := rest[:end]
-	body := rest[end+4:]
-	body = strings.TrimPrefix(body, "\r")
-	body = strings.TrimSpace(body)
+	fm := strings.Join(lines[1:endAt], "\n")
+	body := strings.TrimSpace(strings.Join(lines[endAt+1:], "\n"))
 
-	for _, line := range strings.Split(strings.ReplaceAll(fm, "\r\n", "\n"), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
+	// 行式解析：key: value。也认缩进的块标量（description: > / | 后面跟缩进行）。
+	fmLines := strings.Split(strings.ReplaceAll(fm, "\r\n", "\n"), "\n")
+	for i := 0; i < len(fmLines); i++ {
+		line := fmLines[i]
+		t := strings.TrimSpace(line)
+		if t == "" || strings.HasPrefix(t, "#") {
 			continue
 		}
-		colon := strings.Index(line, ":")
+		colon := strings.Index(t, ":")
 		if colon < 0 {
 			continue
 		}
-		key := strings.TrimSpace(line[:colon])
-		val := strings.TrimSpace(line[colon+1:])
+		key := strings.ToLower(strings.TrimSpace(t[:colon]))
+		val := strings.TrimSpace(t[colon+1:])
+		// 块标量：`|` / `>` / `|-` / `>-` → 收拢后面缩进的行
+		if val == "|" || val == ">" || val == "|-" || val == ">-" || val == "|+" || val == ">+" {
+			var buf []string
+			for i+1 < len(fmLines) {
+				nxt := fmLines[i+1]
+				if strings.TrimSpace(nxt) == "" {
+					i++
+					continue
+				}
+				if nxt == strings.TrimLeft(nxt, " \t") { // 不再缩进 → 块结束
+					break
+				}
+				buf = append(buf, strings.TrimSpace(nxt))
+				i++
+			}
+			sep := " "
+			if strings.HasPrefix(val, "|") {
+				sep = "\n"
+			}
+			val = strings.Join(buf, sep)
+		}
 		val = strings.Trim(val, `"'`)
 		switch key {
 		case "name":
@@ -101,29 +130,16 @@ func Parse(raw string) (Meta, string, error) {
 			m.Description = val
 		case "version":
 			m.Version = val
-		case "when_to_use":
+		case "when_to_use", "when-to-use", "whentouse":
 			m.WhenToUse = val
 		case "tags":
-			val = strings.Trim(val, "[]")
-			for _, t := range strings.Split(val, ",") {
-				t = strings.Trim(strings.TrimSpace(t), `"'`)
-				if t != "" {
-					m.Tags = append(m.Tags, t)
+			v := strings.Trim(val, "[]")
+			for _, tg := range strings.Split(v, ",") {
+				if tg = strings.Trim(strings.TrimSpace(tg), `"'`); tg != "" {
+					m.Tags = append(m.Tags, tg)
 				}
 			}
 		}
-	}
-	if m.Name == "" {
-		return m, "", errors.New("frontmatter 缺少必填字段 name")
-	}
-	if !nameRe.MatchString(m.Name) {
-		return m, "", fmt.Errorf("name 必须匹配 ^[a-z0-9][a-z0-9-]{1,48}$（当前 %q）", m.Name)
-	}
-	if m.Description == "" {
-		return m, "", errors.New("frontmatter 缺少必填字段 description")
-	}
-	if n := len([]rune(m.Description)); n > MaxDescLen {
-		return m, "", fmt.Errorf("description 超过 %d 字（当前 %d）", MaxDescLen, n)
 	}
 	return m, body, nil
 }
@@ -139,10 +155,14 @@ func ReadOne(dir string) (*Skill, error) {
 	if err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(meta.Name) == "" {
+		// 没写 name（或写空了）：用目录名兜底，别让一条 skill 因为一个字段就废掉
+		meta.Name = filepath.Base(dir)
+	}
 	return &Skill{Meta: meta, Body: body, Dir: dir, Path: p}, nil
 }
 
-// Index 是 skill 索引（扫描 .agent/skill 下所有子目录）。
+// Index 是 skill 索引（扫描 .agent/.skill 下所有子目录）。
 type Index struct {
 	Entries []Entry
 }

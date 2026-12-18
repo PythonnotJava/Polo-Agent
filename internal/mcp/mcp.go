@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-// Config 是 .agent/mcp/<server-name>.json。
+// Config 是 .agent/.mcp/<server-name>.json。
 type Config struct {
 	Name       string            `json:"name"`
 	Transport  string            `json:"transport"` // stdio | http

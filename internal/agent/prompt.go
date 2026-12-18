@@ -61,7 +61,7 @@ func BuildSystemPrompt(e PromptEnv) string {
 	w.WriteString("## 2. 工作区契约\n")
 	w.WriteString(fmt.Sprintf("- 工作区根：`%s`（id: %s）\n", e.WorkspaceRoot, e.WorkspaceID))
 	w.WriteString("- 所有 `fs_*` 的相对路径都以工作区根为基准；`..` 逃逸 / 绝对路径逃逸 / 符号链接逃逸一律被拒绝。\n")
-	w.WriteString("- 目录约定：`.agent/skill/<name>/SKILL.md`（技能）、`.agent/mcp/<server>.json`（MCP）、`.agent/state.db`（状态库）、`.agent/preferences.json`（偏好记忆）、`.agent/tmp/`（大输出落盘）、`.agent/logs/`（日志）。\n")
+	w.WriteString("- 目录约定：`.agent/.skill/<name>/SKILL.md`（技能）、`.agent/.mcp/<server>.json`（MCP）、`.agent/state.db`（状态库）、`.agent/preferences.json`（偏好记忆）、`.agent/tmp/`（大输出落盘）、`.agent/logs/`（日志）。\n")
 	w.WriteString("- 只在 `.agent/` 下写元数据；不得在用户工作区根目录创建无关文件（用户明确要求的产物除外）。\n\n")
 
 	w.WriteString("## 3. 能力索引\n\n")

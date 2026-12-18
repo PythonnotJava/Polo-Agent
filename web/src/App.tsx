@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useStore } from './store';
 import { api, onEvent } from './bridge';
-import { uiAlert, uiConfirm, uiPickDir, uiPrompt } from './dialogs';
+import { uiAlert, uiPickDir, uiPrompt } from './dialogs';
 import { ModelsPanel } from './ModelsPanel';
 import { SelfCheckCard } from './SelfCheckCard';
 import { ClarificationCard } from './ClarificationCard';
@@ -13,7 +13,7 @@ import type { EventEnvelope, WorkspaceInfo } from './protocol';
 export function App() {
   const s = useStore();
   const [input, setInput] = useState('');
-  const [page, setPage] = useState<'chat' | 'skills' | 'mcp' | 'watch' | 'settings'>('chat');
+  const [page, setPage] = useState<'chat' | 'watch' | 'settings'>('chat');
   const feedRef = useRef<HTMLDivElement>(null);
   // 输入框高度（可拖拽句柄调整）；默认抬高一点，别像个细条
   const [inputH, setInputH] = useState<number>(() => {
@@ -72,8 +72,6 @@ export function App() {
           useStore.getState().setWorkspace(st.workspace);
           useStore.getState().rememberWorkspace(st.workspace.root);
           if (st.sessionId) useStore.getState().setSession(st.sessionId);
-          const skills = await api.skillList();
-          useStore.getState().setSkills(skills ?? []);
           const w = await api.watchers();
           useStore.getState().setWatchers(w ?? []);
         }
@@ -122,7 +120,7 @@ export function App() {
         />
       )}
       <div className="rv-main">
-        <LeftPanel setPage={setPage} />
+        <LeftPanel />
         <div className="rv-center">
           {page === 'chat' ? (
             <>
@@ -269,16 +267,16 @@ function TopBar({ page, setPage }: { page: string; setPage: (p: any) => void }) 
         </span>
       )}
       <span className="rv-grow" />
-      {['chat', 'skills', 'mcp', 'watch', 'settings'].map((p) => (
+      {['chat', 'watch', 'settings'].map((p) => (
         <button key={p} className="rv-btn" style={{ opacity: page === p ? 1 : 0.6 }} onClick={() => setPage(p)}>
-          {({ chat: '对话', skills: '技能', mcp: 'MCP', watch: '监听', settings: '设置' } as any)[p]}
+          {({ chat: '对话', watch: '监听', settings: '设置' } as any)[p]}
         </button>
       ))}
     </div>
   );
 }
 
-function LeftPanel({ setPage }: { setPage: (p: any) => void }) {
+function LeftPanel() {
   const s = useStore();
   // 点选式目录选择器（应用内自绘，跟随主题；能点进去、跳盘、敲路径）
   const open = async () => {
@@ -300,8 +298,6 @@ function LeftPanel({ setPage }: { setPage: (p: any) => void }) {
       const id = await api.createSession();
       useStore.getState().setSession(id);
       useStore.getState().reset();
-      const skills = await api.skillList();
-      useStore.getState().setSkills(skills);
     } catch (e: any) {
       await uiAlert({ title: '打开失败', message: String(e?.message ?? e) });
     }
@@ -335,18 +331,6 @@ function LeftPanel({ setPage }: { setPage: (p: any) => void }) {
       <div className="rv-scroll-list" style={{ marginTop: 6 }}>
         {s.sessions.length === 0 && <div className="rv-empty">（暂无会话）</div>}
       </div>
-      <hr className="rv-divider" />
-      <div className="rv-label">技能 ({s.skills.length})</div>
-      <div className="rv-scroll-list" style={{ marginTop: 6 }}>
-        {s.skills.map((k) => (
-          <div key={k.name} className="rv-item" onClick={() => setPage('skills')}>
-            <div className="rv-truncate">{k.name}</div>
-            <div className="rv-small rv-dim rv-truncate">{k.description}</div>
-          </div>
-        ))}
-      </div>
-      <hr className="rv-divider" />
-      <div className="rv-label">MCP ({s.activatedMCP.length})</div>
       <hr className="rv-divider" />
       <div className="rv-label">监听 ({s.watchers.length})</div>
     </div>
@@ -414,108 +398,9 @@ function RightPanel() {
 }
 
 function PageView({ page }: { page: string }) {
-  if (page === 'skills') return <SkillsPage />;
-  if (page === 'mcp') return <MCPPage />;
   if (page === 'watch') return <WatchPage />;
   if (page === 'settings') return <SettingsPage />;
   return null;
-}
-
-function SkillsPage() {
-  const s = useStore();
-  return (
-    <div className="rv-feed">
-      <div className="rv-label">技能管理</div>
-      <div className="rv-row">
-        <button
-          className="rv-btn"
-          onClick={async () => {
-            const path = await uiPrompt({
-              title: '导入 Skill',
-              message: 'Skill 的目录，或 .zip 的绝对路径',
-              placeholder: 'C:\\work\\skills\\my-skill 或 C:\\work\\my-skill.zip',
-              okText: '导入',
-            });
-            if (!path) return;
-            try {
-              await api.skillImport(path, 'overwrite');
-              const list = await api.skillRefresh();
-              useStore.getState().setSkills(list);
-            } catch (e: any) {
-              await uiAlert({ title: '导入失败', message: String(e?.message ?? e) });
-            }
-          }}
-        >
-          导入 Skill
-        </button>
-        <button
-          className="rv-btn"
-          onClick={async () => useStore.getState().setSkills(await api.skillRefresh())}
-        >
-          刷新索引
-        </button>
-      </div>
-      <hr className="rv-divider" />
-      <div className="rv-scroll-list">
-        {s.skills.map((k) => (
-          <div key={k.name} className="rv-card">
-            <div className="rv-row">
-              <span className="rv-tag">{k.name}</span>
-              {!k.valid && <span className="rv-tag rv-tag-danger">解析失败</span>}
-              <span className="rv-tag rv-tag-soft">{k.source}</span>
-              <span className="rv-grow" />
-              <button
-                className="rv-btn rv-btn-danger"
-                onClick={async () => {
-                  if (
-                    !(await uiConfirm({
-                      title: '删除技能',
-                      message: `删除技能 ${k.name}？它会把 .agent/skill/${k.name} 整个目录删掉。`,
-                      danger: true,
-                      okText: '删除',
-                    }))
-                  )
-                    return;
-                  await api.skillRemove(k.name);
-                  useStore.getState().setSkills(await api.skillRefresh());
-                }}
-              >
-                删除
-              </button>
-            </div>
-            <div className="rv-small" style={{ marginTop: 6 }}>{k.description}</div>
-            {k.error && <div className="rv-small" style={{ color: '#c94c4c' }}>{k.error}</div>}
-            <div className="rv-mono rv-small" style={{ opacity: 0.7 }}>{k.bodyChars} 字 · {k.updatedAt}</div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function MCPPage() {
-  const [cfg, setCfg] = useState('{\n  "name": "weather",\n  "transport": "stdio",\n  "command": "npx",\n  "args": ["-y", "@example/weather-mcp"],\n  "enabled": true,\n  "description": "查天气"\n}');
-  return (
-    <div className="rv-feed">
-      <div className="rv-label">MCP 管理</div>
-      <textarea className="rv-input" style={{ minHeight: 180 }} value={cfg} onChange={(e) => setCfg(e.target.value)} />
-      <div className="rv-row" style={{ marginTop: 8 }}>
-        <button
-          className="rv-btn"
-          onClick={async () => {
-            try {
-              await api.mcpSave(cfg);
-              await uiAlert({ title: '已保存', message: 'MCP 配置已写入 .agent/mcp/' });
-            } catch (e: any) {
-              await uiAlert({ title: '保存失败', message: String(e?.message ?? e) });
-            }
-          }}
-        >
-          保存配置
-        </button>
-      </div>
-    </div>
-  );
 }
 
 function WatchPage() {

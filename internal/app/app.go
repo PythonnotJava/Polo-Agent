@@ -317,7 +317,7 @@ func (a *App) SkillImport(path, onConflict string) (any, error) {
 	return res, nil
 }
 
-// SkillRemove 删除 skill（只删 .agent/skill/<name>）。
+// SkillRemove 删除 skill（只删 .agent/.skill/<name>）。
 func (a *App) SkillRemove(name string) error {
 	return engine.RemoveSkill(a.ws.SkillDir(), name)
 }

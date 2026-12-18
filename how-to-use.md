@@ -267,12 +267,32 @@ terminal：轨道 `#0D141B` + 滑块 `#1F2937` + hover `#4AF626` 绿）。
     preferences.json     # 偏好记忆（ask_policy / objection_policy / defaults / notes）
     state.db             # SQLite（纯 Go 驱动，无 CGO）：12 张表 + events 可重放
     .gitignore           # 只忽略 state.db / logs / tmp / lock
-    skill/<name>/SKILL.md   # 技能（frontmatter: name + description 必填）
-    mcp/<server>.json       # MCP 配置（懒连接：只校验，activate 才连）
+    .skill/<name>/SKILL.md  # 技能（自己丢进来；frontmatter 里读 name + description）
+    .mcp/<server>.json      # MCP 配置（自己放进来；懒连接：只校验，activate 才连）
     tmp/                    # 大输出落盘
     logs/                   # 日志
     lock                    # 防双开
 ```
+
+**技能 / MCP 都只靠丢文件，没有 UI 页面**（技能页、MCP 页已砍掉）：
+
+- 技能：把 `<name>/SKILL.md` 丢进 `.agent/.skill/`，下次 Run 自动进系统提示的 SKILL 索引
+- MCP：把 `<server>.json` 丢进 `.agent/.mcp/`，`mcp_activate` 时才连
+- 老工作区（`.agent/skill`、`.agent/mcp`）打开时**自动改名**成带点的，不会丢数据
+
+`SKILL.md` 的 frontmatter 只读两个字段，写法宽松（`---` 包起来的 `key: value`，
+也认 `description: >` / `|` 这种块标量）：
+
+```markdown
+---
+name: pdf-extract
+description: 从 PDF 里提取文本与表格
+---
+
+正文……
+```
+
+有 `name` 就用它；没写 `name` 就用目录名兜底。不检查字符集、不限制字数。
 
 ## 三条性格（都是机制，不是口号）
 
@@ -338,7 +358,7 @@ internal/store/      SQLite 持久层
 internal/eventbus/   事件总线（seq 单调 + 订阅 + 重放）
 internal/llm/        openai / anthropic / fake + 优先级调度 + 重试 + max_tokens 降档
 internal/tools/      注册表 + 内置工具（fs / shell / 自检 / 卡片 / 路由 / 监听 / 偏好）
-internal/skill/      SKILL.md 解析 / 索引 / 导入（zip 安全校验）
+internal/skill/      SKILL.md 解析（只读 frontmatter 的 name + description）/ 索引
 internal/mcp/        MCP 配置 / stdio + http 客户端 / 激活表 / 空闲 6 轮卸载
 internal/watch/      fsnotify / schedule / mcp 通知（合并 + 限流）
 internal/approval/   审批模式 + 不可逆清单

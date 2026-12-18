@@ -1,6 +1,6 @@
 // 与 Go 的桥接：优先 Wails 绑定（window.go.main.App），退化到 HTTP（测试 / vite dev）。
 
-import type { EventEnvelope, RunInfo, WorkspaceInfo, SkillEntry, WatcherConfig } from './protocol';
+import type { EventEnvelope, RunInfo, WorkspaceInfo, WatcherConfig } from './protocol';
 
 type AnyFn = (...args: any[]) => Promise<any>;
 
@@ -16,13 +16,6 @@ interface GoBridge {
   ApprovalRespond?(id: string, decision: string): Promise<void>;
   ClarificationAnswer?(id: string, optionId: string, text: string): Promise<void>;
   ObjectionResolve?(id: string, choice: string): Promise<void>;
-  SkillImport?(path: string, onConflict: string): Promise<any>;
-  SkillRemove?(name: string): Promise<void>;
-  SkillRefresh?(): Promise<SkillEntry[]>;
-  SkillList?(): Promise<SkillEntry[]>;
-  MCPSave?(cfg: string): Promise<void>;
-  MCPRemove?(name: string): Promise<void>;
-  MCPTest?(name: string): Promise<string>;
   WatchSave?(json: string): Promise<void>;
   WatchRemove?(id: string): Promise<void>;
   Watchers?(): Promise<WatcherConfig[]>;
@@ -95,13 +88,6 @@ export const api = {
   clarificationAnswer: (id: string, optionId: string, text: string) =>
     call('ClarificationAnswer', id, optionId, text),
   objectionResolve: (id: string, choice: string) => call('ObjectionResolve', id, choice),
-  skillImport: (path: string, onConflict: string) => call('SkillImport', path, onConflict),
-  skillRemove: (name: string) => call('SkillRemove', name),
-  skillRefresh: () => call('SkillRefresh'),
-  skillList: () => call('SkillList'),
-  mcpSave: (cfg: string) => call('MCPSave', cfg),
-  mcpRemove: (name: string) => call('MCPRemove', name),
-  mcpTest: (name: string) => call('MCPTest', name),
   watchSave: (json: string) => call('WatchSave', json),
   watchRemove: (id: string) => call('WatchRemove', id),
   watchers: () => call('Watchers'),
