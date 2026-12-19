@@ -74,8 +74,9 @@ export function App() {
           useStore.getState().setWorkspace(st.workspace);
           useStore.getState().rememberWorkspace(st.workspace.root);
           if (st.sessionId) useStore.getState().setSession(st.sessionId);
-          const w = await api.watchers();
+          const [w, o] = await Promise.all([api.watchers(), api.observations(200)]);
           useStore.getState().setWatchers(w ?? []);
+          useStore.getState().setObservations(o ?? []);
         }
       } catch {
         /* 桥接还没就绪：忽略，等用户手动选工作区 */
@@ -300,6 +301,14 @@ function LeftPanel() {
       const id = await api.createSession();
       useStore.getState().setSession(id);
       useStore.getState().reset();
+      // reset 把 watchers / observations 清空了（它们是工作区级的）→ 立刻拉新工作区的那一份
+      try {
+        const [w, o] = await Promise.all([api.watchers(), api.observations(200)]);
+        useStore.getState().setWatchers(w ?? []);
+        useStore.getState().setObservations(o ?? []);
+      } catch {
+        /* 桥接没就绪 */
+      }
     } catch (e: any) {
       await uiAlert({ title: '打开失败', message: String(e?.message ?? e) });
     }

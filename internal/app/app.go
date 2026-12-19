@@ -705,8 +705,13 @@ func (a *App) Runs(sessionID string) []map[string]any {
 	return a.eng.RunsOf(sessionID)
 }
 
-// Watchers 列出 watcher。
-func (a *App) Watchers() any { return a.eng.WatchManager().List() }
+// Watchers 列出 watcher（工作区级的那一份）。
+func (a *App) Watchers() any {
+	if a.eng == nil {
+		return []any{}
+	}
+	return a.eng.WatchManager().List()
+}
 
 // Observations 列出观察记录（监听轨的产出；按时间倒序）。
 // 监听与观察都是工作区级的：切会话不影响，看到的都是这同一个工作区的观察。

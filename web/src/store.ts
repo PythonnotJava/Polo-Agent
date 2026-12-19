@@ -151,6 +151,9 @@ export const useStore = create<State>((set, get) => ({
       activatedMCP: [],
       lastSelfCheck: null,
       lastSeq: 0,
+      // watchers / observations 是工作区级的：换工作区必须一起清，否则旧工作区的观察会留在界面上
+      watchers: [],
+      observations: [],
     }),
 
   applyEvent: (ev) => {

@@ -619,6 +619,36 @@ func (e *Engine) RemoveWatcher(id string) {
 	e.persistWatchers()
 }
 
+// restoreWatchers 从 .agent/config.json 读回 watcher 列表。
+// watcher 是「工作区级」的（写盘存在 .agent/config.json），所以打开工作区时必须读回来 ——
+// 不然重启后监听列表是空的，写盘等于白写。
+func (e *Engine) restoreWatchers() int {
+	raw, err := readFile(e.ws.ConfigPath())
+	if err != nil {
+		return 0
+	}
+	var cfg struct {
+		Watchers []watch.Watcher `json:"watchers"`
+	}
+	if json.Unmarshal(raw, &cfg) != nil {
+		return 0
+	}
+	n := 0
+	for _, w := range cfg.Watchers {
+		if w.Type == "" {
+			continue
+		}
+		if w.Enabled == false {
+			w.Enabled = true
+		}
+		if err := e.watch.Add(w); err != nil {
+			continue // 单条坏了不影响其余
+		}
+		n++
+	}
+	return n
+}
+
 // persistWatchers 把 watcher 列表写进 .agent/config.json。
 func (e *Engine) persistWatchers() {
 	list := e.watch.List()

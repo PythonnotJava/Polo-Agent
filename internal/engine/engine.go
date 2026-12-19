@@ -152,6 +152,7 @@ func New(o Options) (*Engine, error) {
 	e.subSem = make(chan struct{}, subN)
 	e.registerBuiltinTools()
 	e.wireWatch()
+	e.restoreWatchers() // 工作区级的 watcher 从 .agent/config.json 读回（否则重启就丢）
 	return e, nil
 }
 
