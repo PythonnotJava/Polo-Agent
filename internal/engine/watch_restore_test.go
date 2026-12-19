@@ -75,3 +75,29 @@ func TestWatchersRestoredOnReopen(t *testing.T) {
 		t.Fatalf("删掉的监听不该复活，实际 %+v", got)
 	}
 }
+
+// AddWatcher 必须先给 watcher 分配 id，否则落库的 watchers 行 id 是空串
+// （watch.Manager.Add 按值收参，它内部的 id 传不回来）。
+func TestAddWatcherAssignsID(t *testing.T) {
+	e, _ := newTestEngine(t, nil)
+
+	if err := e.AddWatcher(watch.Watcher{Type: "file", Path: "**/*", Sink: "notify", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	list := e.WatchManager().List()
+	if len(list) != 1 || list[0].ID == "" {
+		t.Fatalf("watcher 必须有 id，实际 %+v", list)
+	}
+	rows, err := e.st.ListWatchers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].ID == "" || rows[0].ID != list[0].ID {
+		t.Fatalf("落库的 watcher id 必须和内存里的一致，实际 %+v（内存 %s）", rows, list[0].ID)
+	}
+	// 移除后 DB 行也要跟着走（id 对得上才删得掉）
+	e.RemoveWatcher(list[0].ID)
+	if rows, _ = e.st.ListWatchers(); len(rows) != 0 {
+		t.Fatalf("移除后 DB 不该还有 watcher 行，实际 %+v", rows)
+	}
+}

@@ -602,7 +602,12 @@ func (e *Engine) feedChatObservation(obs watch.Observation) {
 }
 
 // AddWatcher 添加 watcher 并落库 + 写 .agent/config.json。
+// id 必须在这里先分配：watch.Manager.Add 是按值收参的，它内部补的 id 传不回来，
+// 否则下面落库/写盘拿到的还是空 id（watchers 表里会出现 id='' 的行）。
 func (e *Engine) AddWatcher(w watch.Watcher) error {
+	if w.ID == "" {
+		w.ID = newID("w")
+	}
 	if err := e.watch.Add(w); err != nil {
 		return err
 	}
