@@ -119,6 +119,19 @@ CREATE TABLE IF NOT EXISTS watchers (
   config_json TEXT NOT NULL DEFAULT '{}',
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS observations (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL DEFAULT '',
+  watcher_id TEXT NOT NULL DEFAULT '',
+  type TEXT NOT NULL DEFAULT '',
+  summary TEXT NOT NULL DEFAULT '',
+  events INTEGER NOT NULL DEFAULT 0,
+  paths_json TEXT NOT NULL DEFAULT '[]',
+  sink TEXT NOT NULL DEFAULT '',
+  at TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_obs_session ON observations(session_id, created_at);
 CREATE TABLE IF NOT EXISTS prefs (
   key TEXT PRIMARY KEY,
   value_json TEXT NOT NULL DEFAULT 'null',
@@ -807,4 +820,91 @@ func (s *Store) ExportSession(sessionID string) (map[string]any, error) {
 // NormalizePath 让 Windows 下的大小写与分隔符比较一致。
 func NormalizePath(p string) string {
 	return strings.ToLower(strings.ReplaceAll(p, "/", "\\"))
+}
+
+// ObservationRow 是一条落库的观察（监听轨的产出）。
+type ObservationRow struct {
+	ID        string
+	SessionID string
+	WatcherID string
+	Type      string
+	Summary   string
+	Events    int
+	PathsJSON string
+	Sink      string
+	At        string
+	CreatedAt string
+}
+
+// AddObservation 记录一条观察（防止 observation 只在事件流里、UI 删不掉）。
+func (s *Store) AddObservation(o ObservationRow) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if o.CreatedAt == "" {
+		o.CreatedAt = now()
+	}
+	if o.PathsJSON == "" {
+		o.PathsJSON = "[]"
+	}
+	_, err := s.db.Exec(`INSERT OR REPLACE INTO observations
+		(id, session_id, watcher_id, type, summary, events, paths_json, sink, at, created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		o.ID, o.SessionID, o.WatcherID, o.Type, o.Summary, o.Events, o.PathsJSON, o.Sink, o.At, o.CreatedAt)
+	return err
+}
+
+// ListObservations 返回观察记录（按时间倒序，最新在前）。
+func (s *Store) ListObservations(sessionID string, limit int) ([]ObservationRow, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	q := `SELECT id, session_id, watcher_id, type, summary, events, paths_json, sink, at, created_at
+		FROM observations`
+	args := []any{}
+	if sessionID != "" {
+		q += ` WHERE session_id=?`
+		args = append(args, sessionID)
+	}
+	q += ` ORDER BY created_at DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ObservationRow{}
+	for rows.Next() {
+		var o ObservationRow
+		if err := rows.Scan(&o.ID, &o.SessionID, &o.WatcherID, &o.Type, &o.Summary,
+			&o.Events, &o.PathsJSON, &o.Sink, &o.At, &o.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// DeleteObservation 删一条观察。
+func (s *Store) DeleteObservation(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`DELETE FROM observations WHERE id=?`, id)
+	return err
+}
+
+// ClearObservations 清空观察（sessionID 空 = 全清）。
+func (s *Store) ClearObservations(sessionID string) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var res interface{ RowsAffected() (int64, error) }
+	var err error
+	if sessionID == "" {
+		res, err = s.db.Exec(`DELETE FROM observations`)
+	} else {
+		res, err = s.db.Exec(`DELETE FROM observations WHERE session_id=?`, sessionID)
+	}
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }

@@ -3,6 +3,7 @@ import { useStore } from './store';
 import { api, onEvent } from './bridge';
 import { uiAlert, uiPickDir, uiPrompt } from './dialogs';
 import { ModelsPanel } from './ModelsPanel';
+import { WatchPanel } from './WatchPanel';
 import { PrefsPanel } from './PrefsPanel';
 import { SelfCheckCard } from './SelfCheckCard';
 import { ClarificationCard } from './ClarificationCard';
@@ -399,30 +400,9 @@ function RightPanel() {
 }
 
 function PageView({ page }: { page: string }) {
-  if (page === 'watch') return <WatchPage />;
+  if (page === 'watch') return <WatchPanel />;
   if (page === 'settings') return <SettingsPage />;
   return null;
-}
-
-function WatchPage() {
-  const s = useStore();
-  return (
-    <div className="rv-feed">
-      <div className="rv-label">监听管理</div>
-      <div className="rv-scroll-list">
-        {s.watchers.map((w) => (
-          <div key={w.id} className="rv-card rv-row">
-            <span className="rv-tag">{w.id}</span>
-            <span className="rv-tag rv-tag-soft">{w.type}</span>
-            <span className="rv-grow rv-truncate rv-mono">{w.path || w.server || w.rrule || ''}</span>
-            <span className="rv-small rv-dim">{w.sink}</span>
-            <button className="rv-btn rv-btn-danger" onClick={async () => { await api.watchRemove(w.id); }}>移除</button>
-          </div>
-        ))}
-        {s.watchers.length === 0 && <div className="rv-empty">（还没有监听）</div>}
-      </div>
-    </div>
-  );
 }
 
 function SettingsPage() {

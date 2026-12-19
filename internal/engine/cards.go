@@ -517,30 +517,87 @@ func (e *Engine) clearRunWaiting(rc *RunCtx) {
 func (e *Engine) wireWatch() {
 	e.watch.SetOnFire(func(f watch.Fire) {
 		obs := f.Observation
+		// 先落库（UI 能列出 + 能删），再推事件；id 一起发出去，前端才能删到同一条
+		pathsJSON, _ := json.Marshal(obs.Paths)
+		obsID := newID("obs")
+		_ = e.st.AddObservation(store.ObservationRow{
+			ID: obsID, SessionID: e.SessionID(), WatcherID: obs.WatcherID,
+			Type: obs.Type, Summary: obs.Summary, Events: obs.Events,
+			PathsJSON: string(pathsJSON), Sink: obs.Sink, At: obs.At,
+		})
 		e.emit(protocol.LaneWatch, "", protocol.EvObservationRaised, map[string]any{
+			"id": obsID,
 			"watcherId": obs.WatcherID, "type": obs.Type, "summary": obs.Summary,
 			"events": obs.Events, "paths": obs.Paths, "sink": obs.Sink, "at": obs.At,
 		})
 		switch {
 		case strings.HasPrefix(f.Sink, "feed:"):
 			runID := strings.TrimPrefix(f.Sink, "feed:")
-			if rc := e.runCtx(runID); rc != nil {
-				rc.mu.Lock()
-				rc.inbox = append(rc.inbox, agent.InboxItem{
-					Kind: "observation", Content: obs.Summary, At: obs.At,
+			rc := e.runCtx(runID)
+			if rc == nil || !e.runAlive(rc) {
+				// Run 不在了（没跑过 / 已经结束）→ 明确告警，别让观察石沉大海
+				e.emit(protocol.LaneWatch, "", protocol.EvError, map[string]any{
+					"kind": "watch_feed_missing_run",
+					"message": fmt.Sprintf("监听 %s 的 sink=feed:%s 找不到在跑的 Run，这条观察被丢掉（改成 notify 或换一个 Run）",
+						obs.WatcherID, runID),
+					"watcherId": obs.WatcherID, "runId": runID,
 				})
-				rc.mu.Unlock()
+				return
 			}
+			rc.mu.Lock()
+			rc.inbox = append(rc.inbox, agent.InboxItem{
+				Kind: "observation", Content: obs.Summary, At: obs.At,
+			})
+			rc.mu.Unlock()
 		case f.Sink == "drop":
 			// 只记日志
 		default:
-			// notify → 对话轨观察卡（由 UI 展示；这里推事件即可）
+			// notify → 进对话轨：下一轮对话它就能看到（当作一条观察消息）
+			e.feedChatObservation(obs)
 		}
 	})
 	e.watch.SetOnFired(func(id string, count int) {
 		e.emit(protocol.LaneWatch, "", protocol.EvWatcherFired, map[string]any{
 			"watcherId": id, "events": count,
 		})
+	})
+}
+
+// runAlive 判断这个 Run 还在跑（还是终态了）。
+// feed:<runId> 的观察只对「还活着的」Run 有意义；对死 Run 塞 inbox 永远不会被消费。
+func (e *Engine) runAlive(rc *RunCtx) bool {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	switch rc.Run.State {
+	case protocol.RunDone, protocol.RunCancelled, protocol.RunError:
+		return false
+	}
+	return true
+}
+
+// feedChatObservation 把一条观察塞进对话轨，让下一轮对话能看到。
+// 之前 notify 分支只发 UI 卡片就完了 —— 模型永远不知道有这事。
+func (e *Engine) feedChatObservation(obs watch.Observation) {
+	sc := e.sessionOf(e.SessionID())
+	if sc == nil {
+		return
+	}
+	text := fmt.Sprintf("[观察] %s（%s）", obs.Summary, obs.WatcherID)
+	if len(obs.Paths) > 0 {
+		text += " 涉及：" + strings.Join(obs.Paths, ", ")
+	}
+	sc.mu.Lock()
+	sc.chatHist = append(sc.chatHist, agent.Message{
+		Role: "user", Content: text, Tag: "observation",
+	})
+	sc.mu.Unlock()
+	// 也给 UI 一条提示消息（对话流里能看到「有观察进来了」）
+	_ = e.st.AddMessage(store.Message{
+		ID: newID("m"), SessionID: sc.ID, Lane: string(protocol.LaneChat),
+		Role: "assistant", Content: text, MetaJSON: `{"card":"observation"}`,
+	})
+	e.emit(protocol.LaneChat, "", protocol.EvMessageCompleted, map[string]any{
+		"role": "assistant", "content": text, "card": "observation",
 	})
 }
 

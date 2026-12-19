@@ -194,3 +194,36 @@ func (e *Engine) eventsOfType(typ protocol.EventType) []protocol.EventEnvelope {
 	}
 	return out
 }
+
+// Observations 返回当前会话的观察记录（监听轨落库的那些）。
+func (e *Engine) Observations(sessionID string, limit int) []map[string]any {
+	rows, err := e.st.ListObservations(sessionID, limit)
+	if err != nil {
+		return []map[string]any{}
+	}
+	out := make([]map[string]any, 0, len(rows))
+	for _, r := range rows {
+		var paths []string
+		_ = json.Unmarshal([]byte(r.PathsJSON), &paths)
+		out = append(out, map[string]any{
+			"id": r.ID, "watcherId": r.WatcherID, "type": r.Type,
+			"summary": r.Summary, "events": r.Events, "paths": paths,
+			"sink": r.Sink, "at": r.At, "createdAt": r.CreatedAt,
+		})
+	}
+	return out
+}
+
+// DeleteObservation 删一条观察记录。
+func (e *Engine) DeleteObservation(id string) error {
+	if strings.TrimSpace(id) == "" {
+		return fmt.Errorf("observation id 为空")
+	}
+	return e.st.DeleteObservation(id)
+}
+
+// ClearObservations 清空当前会话的观察记录，返回删了几条。
+func (e *Engine) ClearObservations(sessionID string) (int, error) {
+	n, err := e.st.ClearObservations(sessionID)
+	return int(n), err
+}

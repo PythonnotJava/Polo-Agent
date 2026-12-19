@@ -197,6 +197,7 @@ export interface RunInfo {
 }
 
 export interface ObservationCard {
+  id?: string;
   watcherId: string; type: string; summary: string;
   events: number; paths?: string[]; sink?: string; at?: string;
 }
@@ -215,4 +216,10 @@ export interface WatcherConfig {
   id: string; type: 'file' | 'schedule' | 'mcp'; path?: string;
   events?: string[]; debounceMs?: number; sink: string;
   server?: string; kind?: string; everyMs?: number; rrule?: string; enabled?: boolean;
+}
+
+/** 落库的一条观察记录（监听轨产出，可在监听页删掉）。 */
+export interface ObservationRow {
+  id: string; watcherId: string; type: string; summary: string;
+  events: number; paths?: string[]; sink?: string; at?: string; createdAt?: string;
 }

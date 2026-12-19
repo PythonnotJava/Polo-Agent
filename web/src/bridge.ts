@@ -19,6 +19,9 @@ interface GoBridge {
   WatchSave?(json: string): Promise<void>;
   WatchRemove?(id: string): Promise<void>;
   Watchers?(): Promise<WatcherConfig[]>;
+  Observations?(limit: number): Promise<any[]>;
+  ObservationDelete?(id: string): Promise<void>;
+  ObservationsClear?(): Promise<number>;
   PrefSet?(key: string, value: any): Promise<void>;
   PrefGet?(): Promise<any>;
   PrefEntries?(): Promise<any[]>;
@@ -94,6 +97,9 @@ export const api = {
   watchSave: (json: string) => call('WatchSave', json),
   watchRemove: (id: string) => call('WatchRemove', id),
   watchers: () => call('Watchers'),
+  observations: (limit = 200) => call('Observations', limit),
+  observationDelete: (id: string) => call('ObservationDelete', id),
+  observationsClear: () => call('ObservationsClear'),
   prefSet: (key: string, value: any) => call('PrefSet', key, value),
   prefGet: () => call('PrefGet'),
   prefEntries: () => call('PrefEntries'),

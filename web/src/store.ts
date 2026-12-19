@@ -13,6 +13,11 @@ import type {
   WorkspaceInfo,
 } from './protocol';
 
+export interface ObservationRow {
+  id: string; watcherId: string; type: string; summary: string;
+  events: number; paths?: string[]; sink?: string; at?: string; createdAt?: string;
+}
+
 export type FeedItem =
   | { kind: 'msg'; id: string; role: 'user' | 'assistant'; content: string; lane?: string; runId?: string; tag?: string }
   | { kind: 'selfcheck'; id: string; sc: SelfCheck; runId?: string }
@@ -39,6 +44,7 @@ interface State {
   activatedMCP: string[];
   lastSelfCheck: SelfCheck | null;
   watchers: WatcherConfig[];
+  observations: ObservationRow[];
   prefs: any;
   settings: any;
   lastSeq: number;
@@ -51,6 +57,7 @@ interface State {
   rememberWorkspace: (dir: string) => void;
   setSession: (id: string) => void;
   setWatchers: (w: WatcherConfig[]) => void;
+  setObservations: (o: ObservationRow[]) => void;
   setPrefs: (p: any) => void;
   setSettings: (s: any) => void;
   setDrawerRun: (id: string | null) => void;
@@ -81,6 +88,7 @@ export const useStore = create<State>((set, get) => ({
   activatedMCP: [],
   lastSelfCheck: null,
   watchers: [],
+  observations: [],
   prefs: null,
   settings: null,
   lastSeq: 0,
@@ -103,6 +111,7 @@ export const useStore = create<State>((set, get) => ({
     }),
   setSession: (id) => set({ sessionId: id }),
   setWatchers: (w) => set({ watchers: w }),
+  setObservations: (o) => set({ observations: o }),
   setPrefs: (p) => set({ prefs: p }),
   setSettings: (s) => set({ settings: s }),
   setDrawerRun: (id) => set({ drawerRunId: id }),
@@ -267,6 +276,19 @@ export const useStore = create<State>((set, get) => ({
       case 'observation.raised': {
         set({
           feed: [...get().feed, { kind: 'observation', id: nextId('obs'), obs: p as ObservationCard }],
+          observations: [
+            {
+              id: p.id ?? nextId('obsrow'),
+              watcherId: p.watcherId ?? '',
+              type: p.type ?? '',
+              summary: p.summary ?? '',
+              events: p.events ?? 0,
+              paths: p.paths ?? [],
+              sink: p.sink,
+              at: p.at,
+            },
+            ...get().observations,
+          ].slice(0, 200),
         });
         break;
       }
