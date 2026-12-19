@@ -1,7 +1,10 @@
 # ── 构建产物 ──────────────────────────────────────────────
-# 前端产物（vite build 输出，被 go:embed 打进 exe；源码在 web/src）
-web/dist/
+# 前端产物（vite build 输出，被 go:embed 打进 exe）：web/vite.config.ts 的 outDir
+# 就是 ../cmd/polo/cli/webdist，所以真正的产物目录是下面这个
 cmd/polo/cli/webdist/
+web/dist/
+web/.vite/
+*.tsbuildinfo
 
 # 图标资源（tools/iconres 从 assets/icon.ico 生成）
 *.syso
@@ -34,14 +37,23 @@ lock
 Thumbs.db
 desktop.ini
 
-# ── 工具壳临时目录 ────────────────────────────────────────
+# ── 工具壳临时目录 / 抓图 ────────────────────────────────
 .toolshell/
+# window_capture / screen_capture 的落盘名：<时间戳>-win-pid<pid>.png
+# （可能落在仓库根目录，也可能落在 docs/ 下）
+*-win-pid*.png
+_shots/
 
 # ── 其它 ────────────────────────────────────────────────
 *.log
 .polo-*
-
-docs/
 draw/
-idea/
 .archify
+
+# ── 文档（docs/ 不能整目录忽略）──────────────────────────
+# docs/ 里手写的文档与配图是仓库内容（how-to-use.md 会引用），
+# 所以只忽略过程性截图：头像/模型/偏好页的过程图。
+docs/avatar-*.png
+docs/models-cards.png
+docs/prefs-entries.png
+docs/v2-tabs.png
