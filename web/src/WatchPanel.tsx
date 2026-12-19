@@ -5,6 +5,7 @@ import { uiAlert, uiConfirm, uiPrompt } from './dialogs';
 
 // 监听页三块：加监听 / 监听列表（可删）/ 观察记录（可单删、可清空）。
 // 观察记录必须能删 —— 监听一开着就会不停产出，不删会越堆越多。
+// 监听是工作区级的（一套 watcher），观察也跟着工作区级共用：切会话看到的是同一份。
 export function WatchPanel() {
   const s = useStore();
   const [busy, setBusy] = useState('');
@@ -88,7 +89,7 @@ export function WatchPanel() {
   const clearObs = async () => {
     const yes = await uiConfirm({
       title: '清空观察记录',
-      message: `清掉当前会话的全部 ${s.observations.length} 条观察？不影响监听本身。`,
+      message: `清掉本工作区的全部 ${s.observations.length} 条观察？所有会话共用这一份，不影响监听本身。`,
       danger: true,
       okText: '清空',
     });
@@ -147,7 +148,7 @@ export function WatchPanel() {
       </div>
 
       <div className="rv-row" style={{ marginTop: 10 }}>
-        <span className="rv-label rv-grow">观察记录（{s.observations.length}）</span>
+        <span className="rv-label rv-grow">观察记录（{s.observations.length}，工作区共享）</span>
         <button className="rv-btn rv-btn-danger" disabled={!s.observations.length || busy === 'clear'} onClick={clearObs}>
           清空
         </button>
@@ -165,6 +166,7 @@ export function WatchPanel() {
         ))}
         {s.observations.length === 0 && <div className="rv-empty">（还没有观察）</div>}
       </div>
+      <div className="rv-small rv-dim">观察是整个工作区共用的，切会话也看得到同一份；不会互相干扰。</div>
     </div>
   );
 }

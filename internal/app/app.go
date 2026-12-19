@@ -709,19 +709,19 @@ func (a *App) Runs(sessionID string) []map[string]any {
 func (a *App) Watchers() any { return a.eng.WatchManager().List() }
 
 // Observations 列出观察记录（监听轨的产出；按时间倒序）。
-// 只返回当前会话的，避免不同会话看到彼此的观察。
+// 监听与观察都是工作区级的：切会话不影响，看到的都是这同一个工作区的观察。
 func (a *App) Observations(limit int) any {
 	if a.eng == nil {
 		return []any{}
 	}
-	return a.eng.Observations(a.eng.SessionID(), limit)
+	return a.eng.Observations(limit)
 }
 
 // ObservationDelete 删一条观察记录（防止越堆越多）。
 func (a *App) ObservationDelete(id string) error { return a.eng.DeleteObservation(id) }
 
-// ObservationsClear 清空观察记录（当前会话）。
-func (a *App) ObservationsClear() (int, error) { return a.eng.ClearObservations(a.eng.SessionID()) }
+// ObservationsClear 清空观察记录（工作区级，会清掉全部会话的观察）。
+func (a *App) ObservationsClear() (int, error) { return a.eng.ClearObservations() }
 
 // Leases 返回租约快照。
 func (a *App) Leases() map[string]string { return a.eng.LeaseSnapshot() }

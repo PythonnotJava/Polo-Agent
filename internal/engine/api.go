@@ -195,9 +195,10 @@ func (e *Engine) eventsOfType(typ protocol.EventType) []protocol.EventEnvelope {
 	return out
 }
 
-// Observations 返回当前会话的观察记录（监听轨落库的那些）。
-func (e *Engine) Observations(sessionID string, limit int) []map[string]any {
-	rows, err := e.st.ListObservations(sessionID, limit)
+// Observations 返回工作区级的观察记录（监听轨落库的那些）。
+// 监听是工作区级的，观察也跟着工作区级共用 —— 不按会话过滤。
+func (e *Engine) Observations(limit int) []map[string]any {
+	rows, err := e.st.ListObservations(limit)
 	if err != nil {
 		return []map[string]any{}
 	}
@@ -222,8 +223,8 @@ func (e *Engine) DeleteObservation(id string) error {
 	return e.st.DeleteObservation(id)
 }
 
-// ClearObservations 清空当前会话的观察记录，返回删了几条。
-func (e *Engine) ClearObservations(sessionID string) (int, error) {
-	n, err := e.st.ClearObservations(sessionID)
+// ClearObservations 清空观察记录（工作区级），返回删了几条。
+func (e *Engine) ClearObservations() (int, error) {
+	n, err := e.st.ClearObservations()
 	return int(n), err
 }

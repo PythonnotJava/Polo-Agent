@@ -131,6 +131,7 @@ CREATE TABLE IF NOT EXISTS observations (
   at TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_obs_created ON observations(created_at);
 CREATE INDEX IF NOT EXISTS idx_obs_session ON observations(session_id, created_at);
 CREATE TABLE IF NOT EXISTS prefs (
   key TEXT PRIMARY KEY,
@@ -854,20 +855,14 @@ func (s *Store) AddObservation(o ObservationRow) error {
 }
 
 // ListObservations 返回观察记录（按时间倒序，最新在前）。
-func (s *Store) ListObservations(sessionID string, limit int) ([]ObservationRow, error) {
+// 监听是工作区级的（一个工作区一套 watcher），所以观察也是工作区级共用：
+// 这里不按会话过滤，任何会话都能看到全部观察；session_id 只是记录「谁触发的」。
+func (s *Store) ListObservations(limit int) ([]ObservationRow, error) {
 	if limit <= 0 {
 		limit = 200
 	}
-	q := `SELECT id, session_id, watcher_id, type, summary, events, paths_json, sink, at, created_at
-		FROM observations`
-	args := []any{}
-	if sessionID != "" {
-		q += ` WHERE session_id=?`
-		args = append(args, sessionID)
-	}
-	q += ` ORDER BY created_at DESC LIMIT ?`
-	args = append(args, limit)
-	rows, err := s.db.Query(q, args...)
+	rows, err := s.db.Query(`SELECT id, session_id, watcher_id, type, summary, events, paths_json, sink, at, created_at
+		FROM observations ORDER BY created_at DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -892,17 +887,11 @@ func (s *Store) DeleteObservation(id string) error {
 	return err
 }
 
-// ClearObservations 清空观察（sessionID 空 = 全清）。
-func (s *Store) ClearObservations(sessionID string) (int64, error) {
+// ClearObservations 清空全部观察（工作区级共用的那一份）。
+func (s *Store) ClearObservations() (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var res interface{ RowsAffected() (int64, error) }
-	var err error
-	if sessionID == "" {
-		res, err = s.db.Exec(`DELETE FROM observations`)
-	} else {
-		res, err = s.db.Exec(`DELETE FROM observations WHERE session_id=?`, sessionID)
-	}
+	res, err := s.db.Exec(`DELETE FROM observations`)
 	if err != nil {
 		return 0, err
 	}
