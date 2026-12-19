@@ -10,6 +10,8 @@ export type EventType =
   | 'message.delta'
   | 'message.completed'
   | 'thought.delta'
+  | 'thinking.started'
+  | 'thinking.done'
   | 'route.decided'
   | 'route.overridden'
   | 'run.created'
@@ -112,6 +114,8 @@ export const EVENTS = {
   MESSAGE_DELTA: 'message.delta',
   MESSAGE_COMPLETED: 'message.completed',
   THOUGHT_DELTA: 'thought.delta',
+  THINKING_STARTED: 'thinking.started',
+  THINKING_DONE: 'thinking.done',
   ROUTE_DECIDED: 'route.decided',
   ROUTE_OVERRIDDEN: 'route.overridden',
   RUN_CREATED: 'run.created',

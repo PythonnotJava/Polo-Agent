@@ -26,6 +26,8 @@ const (
 	EvMessageDelta     EventType = "message.delta"
 	EvMessageCompleted EventType = "message.completed"
 	EvThoughtDelta     EventType = "thought.delta"
+	EvThinkingStarted  EventType = "thinking.started"
+	EvThinkingDone     EventType = "thinking.done"
 
 	EvRouteDecided    EventType = "route.decided"
 	EvRouteOverridden EventType = "route.overridden"

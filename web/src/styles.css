@@ -488,6 +488,41 @@ body {
 
 .rv-empty { opacity: 0.6; font-size: 13px; padding: 8px 0; }
 
+/* 思考加载 + 计时条（模型在回来的路上） */
+.rv-thinking {
+  display: flex; align-items: center; gap: 8px;
+  margin: 6px 2px;
+  font-family: var(--rv-mono);
+  font-size: 13px;
+  letter-spacing: 0.5px;
+  color: var(--rv-ink-deep);
+}
+.rv-thinking-on {
+  border-left: var(--rv-bw-thick) solid var(--rv-panel);
+  background: var(--rv-oxidize);
+  padding: 4px 10px;
+}
+.rv-thinking-done {
+  border-left: var(--rv-bw-thick) solid var(--rv-ok);
+  padding: 2px 10px;
+  color: var(--rv-ok);
+  opacity: 0.85;
+}
+/* 三个墨点逐个亮（纯 opacity，不用渐变 / 不用位移 / 不用缩放） */
+.rv-thinking-dots { display: inline-flex; gap: 4px; }
+.rv-thinking-dots i {
+  width: 6px; height: 6px; background: var(--rv-ink);
+  display: inline-block; opacity: 0.25;
+  animation: rv-ink-blink 1.2s steps(1, end) infinite;
+}
+.rv-thinking-dots i:nth-child(2) { animation-delay: 0.2s; }
+.rv-thinking-dots i:nth-child(3) { animation-delay: 0.4s; }
+@keyframes rv-ink-blink {
+  0%, 60%, 100% { opacity: 0.25; }
+  30% { opacity: 1; }
+}
+.rv-thinking-done-label { font-family: var(--rv-mono); }
+
 
 /* ══════════════════════════════════════════════════════════════════════════
    滚动条（两套主题共用一份规则，颜色靠 --rv-scroll-* 变量切换）

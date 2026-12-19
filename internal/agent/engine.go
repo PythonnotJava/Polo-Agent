@@ -37,6 +37,9 @@ type Engine struct {
 	// 上一轮的调用签名（空转检测）
 	lastSig  string
 	noProg   int
+	// 空回复 / 无进展的自动重试（借鉴 RemindAI V2.0：催它 3 次，救不回来才报错）
+	stallRetries  int
+	stallFailures []string
 	// 已授权（仍然我的）的 actionHash
 	approvalGrants map[string]bool
 	// 工具调用计数（本轮生命周期）
@@ -63,6 +66,8 @@ func (e *Engine) ResetTurn() {
 	e.selfChecked = false
 	e.lastSig = ""
 	e.noProg = 0
+	e.stallRetries = 0
+	e.stallFailures = nil
 }
 
 // EngineResult 是一次 Run/Turn 的结局。
@@ -102,9 +107,12 @@ func (e *Engine) Run(ctx context.Context, budget *Budget, clock *RunClock) Engin
 			})
 			return EngineResult{Outcome: "budget", Reason: reason}
 		}
-		// 空转检测
+		// 空转检测：先催它 3 次（把失败摘要喂回去），救不回来才收场
 		if e.noProg >= budget.NoProgressLimit && budget.NoProgressLimit > 0 {
-			return EngineResult{Outcome: "budget", Reason: "noProgress"}
+			if e.tryStallRetry() {
+				continue
+			}
+			return EngineResult{Outcome: "budget", Reason: stallErrorText(e.stallFailures)}
 		}
 
 		// 安全点 1：每次 LLM 调用前 —— 消费 inbox（steer / observation）
@@ -138,7 +146,19 @@ func (e *Engine) Run(ctx context.Context, budget *Budget, clock *RunClock) Engin
 		}
 		_ = req
 
+		// 思考加载 + 计时：LLM 调用前后各发一个事件，UI 拿它显示「思考中… N 秒」和「思考 N 秒」。
+		// 现在走的是非流式 Complete，所以只报时长，不报逐字思考内容（那需要改走 Stream）。
+		thinkAt := time.Now()
+		thinkTurn := budget.Turns + 1
+		e.RT.Emit(laneOf(e.Spec.Role), e.RunID, protocol.EvThinkingStarted, map[string]any{
+			"runId": e.RunID, "turn": thinkTurn, "model": e.Spec.Model,
+		})
 		resp, err := e.Client.Complete(ctx, lreq)
+		e.RT.Emit(laneOf(e.Spec.Role), e.RunID, protocol.EvThinkingDone, map[string]any{
+			"runId": e.RunID, "turn": thinkTurn,
+			"durationMs": time.Since(thinkAt).Milliseconds(),
+			"ok":         err == nil,
+		})
 		if err != nil {
 			if ctx.Err() != nil {
 				return EngineResult{Outcome: "cancelled", Reason: "ctx cancelled"}
@@ -151,6 +171,14 @@ func (e *Engine) Run(ctx context.Context, budget *Budget, clock *RunClock) Engin
 
 		// 假模型/真模型：如果响应带 tool_calls → 执行工具；否则收尾。
 		if len(resp.ToolCalls) == 0 {
+			// 空回复：既没说话也没调工具 —— 这不是「完成」，是模型卡住了。
+			// 以前这里直接以 done 收场，界面上就是一条空消息。现在按 stall 催它，3 次不行才报错。
+			if strings.TrimSpace(resp.Content) == "" {
+				if e.tryStallRetry() {
+					continue
+				}
+				return EngineResult{Outcome: "error", Reason: stallErrorText(e.stallFailures)}
+			}
 			// 收尾前再看一眼 inbox：LLM 调用期间插进来的话不能在收尾时丢掉
 			if e.safePointHasItems(ctx) {
 				e.Transcript = append(e.Transcript, Message{Role: "assistant", Content: resp.Content})
@@ -321,6 +349,22 @@ func (e *Engine) executeToolCalls(ctx context.Context, tcs []ToolCall, budget *B
 		}
 	}
 
+	// 有任何一个工具成功 = 有进展：清掉空转计数与 stall 重试计数
+	for _, r := range results {
+		if r != "" && errorCodeOf(r) == "" {
+			e.mu.Lock()
+			e.stallRetries = 0
+			e.stallFailures = nil
+			e.mu.Unlock()
+			break
+		}
+	}
+	// 失败的调用记下来（催办提示 / 错误文案里要带）
+	for i, r := range results {
+		if code := errorCodeOf(r); code != "" {
+			e.noteStallFailure(tcs[i].Name + ": " + code + " — " + summarizeResult(r))
+		}
+	}
 	// 空转检测：只有纯读且签名与上次相同才累计
 	sig := signatureOf(tcs)
 	e.mu.Lock()
@@ -398,6 +442,97 @@ func subAllowed(name string) bool {
 		return true // 具体只读性由 registry filter 判断
 	}
 	return false
+}
+
+// ---- 空转 / 空回复的自动重试（借鉴 RemindAI V2.0 的 stall retry）----
+
+// stallMaxRetries 是「连续几轮没有进展 / 空回复」时最多催几次。
+// 催不动才报错收场 —— 以前这种局面是静默结束（outcome=budget/noProgress 或一条空消息），
+// 界面上什么都不显示，看起来就是「Agent 毫无征兆地停了」。
+const stallMaxRetries = 3
+
+// stallNudge 是催办提示：把最近失败摘要喂回去，要求诊断原因、换一种做法（不是原样重试）。
+func stallNudge(failures []string, attempt int) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "<stall_retry attempt=\"%d\">\n", attempt)
+	sb.WriteString("你已经连续几轮没有任何进展：刚才的工具调用都失败了，或者没有产出新东西。\n")
+	if len(failures) > 0 {
+		sb.WriteString("最近几次失败：\n")
+		start := 0
+		if len(failures) > 3 {
+			start = len(failures) - 3
+		}
+		for _, f := range failures[start:] {
+			sb.WriteString("- " + f + "\n")
+		}
+	}
+	sb.WriteString("先别原样重试上一条命令。请先诊断失败原因（读报错、看文件、检查环境），\n")
+	sb.WriteString("然后换一种做法继续；确实做不下去就直接说明卡在哪里、需要用户做什么。\n")
+	sb.WriteString("</stall_retry>")
+	return sb.String()
+}
+
+// stallErrorText 是重试用完仍无进展时给 UI 的错误文案。
+func stallErrorText(failures []string) string {
+	head := fmt.Sprintf("没有进展：连续几轮工具都失败或没有产出，已自动重试 %d 次仍未成功。", stallMaxRetries)
+	if len(failures) == 0 {
+		return head + "最近几轮没有工具失败——多半是模型回了空内容或没调工具。"
+	}
+	return head + "最后一次失败：" + failures[len(failures)-1]
+}
+
+// tryStallRetry 记一次催办并把它注入 transcript。返回 false 表示重试已用完。
+func (e *Engine) tryStallRetry() bool {
+	e.mu.Lock()
+	if e.stallRetries >= stallMaxRetries {
+		e.mu.Unlock()
+		return false
+	}
+	e.stallRetries++
+	attempt := e.stallRetries
+	failures := append([]string(nil), e.stallFailures...)
+	// 催办后重新开始计数：一轮一个话题，别让上次的相同签名一直压着
+	e.lastSig = ""
+	e.noProg = 0
+	e.mu.Unlock()
+
+	e.Transcript = append(e.Transcript, Message{Role: "user", Content: stallNudge(failures, attempt), Tag: "stall_retry"})
+	e.RT.Emit(laneOf(e.Spec.Role), e.RunID, protocol.EvRunSteered, map[string]any{
+		"kind": "stall_retry", "attempt": attempt, "content": stallErrorText(failures),
+	})
+	e.RT.SyncTranscript(e.RunID, e.Transcript)
+	return true
+}
+
+// noteStallFailure 记一条失败摘要（喂给催办提示 / 错误文案）。
+func (e *Engine) noteStallFailure(summary string) {
+	e.mu.Lock()
+	e.stallFailures = append(e.stallFailures, summary)
+	if len(e.stallFailures) > 10 {
+		e.stallFailures = e.stallFailures[len(e.stallFailures)-10:]
+	}
+	e.mu.Unlock()
+}
+
+// errorCodeOf 从工具结果 JSON 里取 error 字段（空 = 成功）。
+func errorCodeOf(content string) string {
+	var m map[string]any
+	if err := json.Unmarshal([]byte(content), &m); err != nil {
+		return ""
+	}
+	if s, ok := m["error"].(string); ok {
+		return s
+	}
+	return ""
+}
+
+// summarizeResult 把一条工具结果压成一行（催办提示里用）。
+func summarizeResult(content string) string {
+	s := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(content, "\n", " "), "\r", " "))
+	if r := []rune(s); len(r) > 160 {
+		s = string(r[:160]) + "…"
+	}
+	return s
 }
 
 func signatureOf(tcs []ToolCall) string {

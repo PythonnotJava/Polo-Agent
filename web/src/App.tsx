@@ -89,6 +89,13 @@ export function App() {
     if (feedRef.current) feedRef.current.scrollTop = feedRef.current.scrollHeight;
   }, [s.feed.length]);
 
+  // 思考计时：模型在回来的路上时，每 200ms 把秒数往上推（真值以 thinking.done 的 durationMs 为准）
+  useEffect(() => {
+    if (!s.thinking) return;
+    const t = setInterval(() => useStore.getState().tickThinking(), 200);
+    return () => clearInterval(t);
+  }, [s.thinking]);
+
   // 主题挂在 <html> 上：CSS 里的 [data-theme='terminal'] body / ::-webkit-scrollbar 才能命中
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', s.theme);
@@ -135,6 +142,7 @@ export function App() {
                 )}
                 {s.feed.map((f) => renderFeedItem(f))}
               </div>
+              <ThinkingBar />
               <div className="rv-composer">
                 <div
                   className="rv-resize-handle"
@@ -245,6 +253,16 @@ function renderFeedItem(f: any): React.ReactNode {
           <div className="rv-msg-body">{f.content}</div>
         </div>
       );
+    case 'retry':
+      return (
+        <div key={f.id} className="rv-card rv-card-warn">
+          <div className="rv-card-head">
+            <span className="rv-tag rv-tag-warn">自动重试 {f.attempt}/3</span>
+            <span className="rv-tag rv-tag-soft rv-mono">没有进展，催它换个办法</span>
+          </div>
+          <div className="rv-small">{f.message}</div>
+        </div>
+      );
     case 'error':
       return (
         <div key={f.id} className="rv-card rv-card-danger">
@@ -254,6 +272,31 @@ function renderFeedItem(f: any): React.ReactNode {
     default:
       return null;
   }
+}
+
+// 思考加载 + 计时条：模型在想的时候显示「思考中… N 秒」，落定后用上一轮耗时
+function ThinkingBar() {
+  const thinking = useStore((st) => st.thinking);
+  const thinkingMs = useStore((st) => st.thinkingMs);
+  const lastThinkMs = useStore((st) => st.lastThinkMs);
+  if (!thinking && lastThinkMs <= 0) return null;
+  const sec = (ms: number) => (ms / 1000).toFixed(ms < 10000 ? 1 : 0);
+  return (
+    <div className={"rv-thinking" + (thinking ? " rv-thinking-on" : " rv-thinking-done")}>
+      {thinking ? (
+        <>
+          <span className="rv-thinking-dots" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+          </span>
+          <span>思考中… {sec(thinkingMs)} 秒</span>
+        </>
+      ) : (
+        <span className="rv-thinking-done-label">已思考 {sec(lastThinkMs)} 秒</span>
+      )}
+    </div>
+  );
 }
 
 function TopBar({ page, setPage }: { page: string; setPage: (p: any) => void }) {

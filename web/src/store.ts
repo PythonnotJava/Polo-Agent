@@ -27,6 +27,7 @@ export type FeedItem =
   | { kind: 'observation'; id: string; obs: ObservationCard }
   | { kind: 'route'; id: string; disposition: string; runId?: string; reason?: string; by?: string }
   | { kind: 'run_done'; id: string; runId: string; content: string }
+  | { kind: 'retry'; id: string; attempt: number; message: string }
   | { kind: 'error'; id: string; message: string };
 
 interface State {
@@ -51,6 +52,12 @@ interface State {
   drawerRunId: string | null;
   rightCollapsed: boolean;
   busy: boolean;
+  /** 正在等模型回话（thinking.started 之后、thinking.done 之前） */
+  thinking: boolean;
+  /** 这一轮 LLM 调用已耗时（毫秒，由 UI 每秒自增；真值以 thinking.done 为准） */
+  thinkingMs: number;
+  /** 上一轮思考耗时（毫秒），用于「思考 N 秒」的落定展示 */
+  lastThinkMs: number;
   setWorkspace: (w: WorkspaceInfo | null) => void;
   setProviderNote: (n: string) => void;
   setTheme: (t: 'retro' | 'terminal') => void;
@@ -63,6 +70,9 @@ interface State {
   setDrawerRun: (id: string | null) => void;
   toggleRight: () => void;
   setBusy: (b: boolean) => void;
+  startThinking: () => void;
+  tickThinking: () => void;
+  stopThinking: (ms: number) => void;
   pushFeed: (item: FeedItem) => void;
   applyEvent: (ev: EventEnvelope) => void;
   answerClarificationLocal: (id: string, answer: string) => void;
@@ -95,6 +105,9 @@ export const useStore = create<State>((set, get) => ({
   drawerRunId: null,
   rightCollapsed: false,
   busy: false,
+  thinking: false,
+  thinkingMs: 0,
+  lastThinkMs: 0,
 
   setWorkspace: (w) => set({ workspace: w }),
   setProviderNote: (n) => set({ providerNote: n }),
@@ -117,6 +130,10 @@ export const useStore = create<State>((set, get) => ({
   setDrawerRun: (id) => set({ drawerRunId: id }),
   toggleRight: () => set((s) => ({ rightCollapsed: !s.rightCollapsed })),
   setBusy: (b) => set({ busy: b }),
+
+  startThinking: () => set({ thinking: true, thinkingMs: 0 }),
+  tickThinking: () => set((st) => ({ thinkingMs: st.thinkingMs + 200 })),
+  stopThinking: (ms) => set({ thinking: false, thinkingMs: 0, lastThinkMs: ms > 0 ? ms : 0 }),
 
   pushFeed: (item) =>
     set((s) => {
@@ -313,6 +330,31 @@ export const useStore = create<State>((set, get) => ({
           else list.push(item);
           return { subAgents: { ...st.subAgents, [runId]: list } };
         });
+        break;
+      }
+      case 'run.steered': {
+        // 空转 / 空回复的自动重试：在流里留一条，别让用户以为它悄悄停了
+        if (p.kind === 'stall_retry') {
+          set({
+            feed: [
+              ...get().feed,
+              {
+                kind: 'retry',
+                id: nextId('rt'),
+                attempt: Number(p.attempt ?? 0),
+                message: String(p.content ?? ''),
+              },
+            ],
+          });
+        }
+        break;
+      }
+      case 'thinking.started': {
+        set({ thinking: true, thinkingMs: 0 });
+        break;
+      }
+      case 'thinking.done': {
+        set({ thinking: false, thinkingMs: 0, lastThinkMs: Number(p.durationMs ?? 0) });
         break;
       }
       case 'error': {
