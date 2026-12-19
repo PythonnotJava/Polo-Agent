@@ -555,6 +555,10 @@ func (e *Engine) doRaiseObjection(ctx context.Context, tc ToolCall, args map[str
 	if o.ActionHash == "" {
 		o.ActionHash = actionHashOf("objection", append([]string{o.Problem}, o.Alternative...)...)
 	}
+	// 反驳卡最前面那句高亮开场白：按 actionHash 稳定挑一句（模型不写这个，免得它自我审查成"很抱歉"）
+	if o.Headline == "" {
+		o.Headline = objectionHeadline(o.ActionHash)
+	}
 	// 同一 (runId, actionHash) 只反驳一次
 	if e.RT.ObjectionSeen(e.RunID, o.ActionHash) {
 		return tools.OKResult("（同一议题已反驳过，不重复提）继续按原方案执行").Content, "continue"

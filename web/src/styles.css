@@ -368,6 +368,20 @@ body {
 .rv-card-ok { border-color: var(--rv-ok); }
 .rv-card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 
+/* 反驳卡最前面那句开场白：高亮、加粗、大字距（不圆角、不用渐变，跟主题一致） */
+.rv-objection-yell {
+  border-left: var(--rv-bw-thick) solid var(--rv-danger);
+  border-bottom: var(--rv-bw) solid var(--rv-danger);
+  background: var(--rv-oxidize);
+  color: var(--rv-danger);
+  font-family: var(--rv-serif);
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  padding: 8px 10px;
+  margin: calc(var(--rv-bw) * -1) calc(var(--rv-bw) * -1) 10px;
+}
+
 .rv-option {
   display: block;
   width: 100%;

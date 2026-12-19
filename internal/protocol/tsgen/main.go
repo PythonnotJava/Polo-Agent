@@ -110,6 +110,7 @@ export interface ClarificationCard {
 export interface ObjectionCard {
   objectionId: string;
   stance: 'block' | 'warn';
+  headline?: string;
   goal: string;
   problem: string;
   evidence: string[];

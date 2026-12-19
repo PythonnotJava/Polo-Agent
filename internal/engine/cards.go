@@ -314,7 +314,7 @@ func (e *Engine) raiseObjection(ctx context.Context, role protocol.Role, runID s
 		e.setRunWaiting(rc, "objection", id)
 	}
 	e.emit(protocol.LaneTask, runID, protocol.EvObjectionRaised, map[string]any{
-		"objectionId": id, "stance": o.Stance, "goal": o.Goal, "problem": o.Problem,
+		"objectionId": id, "stance": o.Stance, "headline": o.Headline, "goal": o.Goal, "problem": o.Problem,
 		"evidence": o.Evidence, "consequences": o.Consequences, "alternative": o.Alternative,
 		"question": o.Question, "actionHash": o.ActionHash, "unverified": o.Unverified, "runId": runID,
 	})

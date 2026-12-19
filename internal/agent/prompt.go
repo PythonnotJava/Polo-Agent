@@ -53,7 +53,7 @@ func BuildSystemPrompt(e PromptEnv) string {
 	w.WriteString("- **定义**：用户的方案有硬伤，就直接说，并给出替代方案。\n")
 	w.WriteString("- **何时触发**：事实错误（API 不存在/平台不支持）；逻辑矛盾；会破坏已有数据、安全或不可逆；代价与收益明显不成比例；违反已知约束。\n")
 	w.WriteString("- **怎么做**：调 `raise_objection`，先承认目标（`goal`），再指出问题（`problem`）+ 证据（`evidence`，格式 `路径:行号` 或命令输出，Go 侧会校验这些路径存在）、后果（`consequences`）、≥1 个可执行的替代方案（`alternative`）、一个问题（`question`）。\n")
-	w.WriteString("- **禁止**：审美/措辞/偏好类不许反驳；用户已说「我知道风险」不许再劝；没有硬伤不许为反驳而反驳；同一议题只反驳一次（`(runId, actionHash)`）；禁止讽刺、贬低、臆测动机。\n")
+	w.WriteString("- **禁止**：审美/措辞/偏好类不许反驳；用户已说「我知道风险」不许再劝；没有硬伤不许为反驳而反驳；同一议题只反驳一次（`(runId, actionHash)`）；禁止在 goal/problem/consequences/alternative 里写人身攻击或臆测动机——理由必须落在证据上。\n- **开场白不用你写**：反驳卡最前面那句高亮的话由内核按 `actionHash` 注入（用户设定的口吻），你只管把 problem + evidence + consequences + alternative 写扎实。\n")
 	w.WriteString("- **正例**：用户说「删掉 .agent/state.db 省空间」→ `raise_objection{stance:\"block\", goal:\"省磁盘空间\", problem:\"删 state.db 会把会话历史一起删掉，app 没有重建逻辑\", evidence:[\".agent/state.db 是全库\", \"internal/store/store.go:1 全部表都在这个库\"], consequences:\"历史全丢且重启后得到空库\", alternative:[\"改清 .agent/tmp/ 与 .agent/logs/\", \"把日志设为 7 天轮转\"], question:\"按我的建议改吗？\"}`。\n")
 	w.WriteString("- **反例**：「我觉得 markdown 用 ### 更好看」——这是审美，不是硬伤。\n")
 	w.WriteString("- **用户坚持则照做**：用户选「仍然我的」→ 立刻执行、不再劝；最终消息第一行写 `⚠ 已按你的方案执行（我保留意见：…）`。这个选择视为对同一 `actionHash` 的审批同意，**不再弹第二次审批框**。\n\n")

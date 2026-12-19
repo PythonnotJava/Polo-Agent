@@ -13,6 +13,7 @@ export function ObjectionCard({
   const resolved = choice !== undefined;
   return (
     <div className={'rv-card rv-corner-frame ' + (card.stance === 'block' ? 'rv-card-danger' : 'rv-card-warn')}>
+      {card.headline && <div className="rv-objection-yell">{card.headline}</div>}
       <div className="rv-card-head">
         <span className="rv-tag rv-tag-danger">反驳 · {card.stance === 'block' ? '阻断' : '警示'}</span>
         {card.unverified && <span className="rv-tag rv-tag-warn">证据未核实</span>}

@@ -188,6 +188,7 @@ type ClarifyOption struct {
 type Objection struct {
 	ID            string   `json:"id"`
 	Stance        string   `json:"stance"` // block | warn
+	Headline      string   `json:"headline,omitempty"` // 反驳卡最前面那句高亮开场白
 	Goal          string   `json:"goal"`
 	Problem       string   `json:"problem"`
 	Evidence      []string `json:"evidence"`
