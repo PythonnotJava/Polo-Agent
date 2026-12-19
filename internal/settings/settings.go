@@ -130,6 +130,9 @@ func Dir() string {
 // Path 返回 config.json 路径。
 func Path() string { return filepath.Join(Dir(), "config.json") }
 
+// SnarksPath 返回反驳卡开场白配置（骂人的话，可自行编辑）。
+func SnarksPath() string { return filepath.Join(Dir(), "snarks.json") }
+
 // Load 读配置；不存在则返回默认（不写盘）。
 func Load() (*Settings, error) {
 	raw, err := os.ReadFile(Path())

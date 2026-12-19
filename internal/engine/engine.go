@@ -150,6 +150,8 @@ func New(o Options) (*Engine, error) {
 		subN = 3
 	}
 	e.subSem = make(chan struct{}, subN)
+	// 反驳卡开场白词池：进程启动时装一次（读应用配置目录的 snarks.json），之后常驻内存
+	agent.EnsureObjectionSnarks(settings.SnarksPath())
 	e.registerBuiltinTools()
 	e.wireWatch()
 	e.restoreWatchers() // 工作区级的 watcher 从 .agent/config.json 读回（否则重启就丢）
