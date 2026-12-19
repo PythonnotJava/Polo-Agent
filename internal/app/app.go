@@ -333,16 +333,29 @@ func (a *App) SkillList() any { return a.eng.SkillIndex().Entries }
 
 // MCPSave 保存 MCP 配置。
 func (a *App) MCPSave(cfgJSON string) error {
-	return engine.SaveMCP(a.ws.MCPDir(), cfgJSON)
+	if err := engine.SaveMCP(a.ws.MCPDir(), cfgJSON); err != nil {
+		return err
+	}
+	// 落盘后立刻重读配置表：否则界面上刚加的 server 当前会话里激活不了
+	// （m.configs 只在 OpenWorkspace 建 engine 时扫过一次），得关掉重开工作区才生效。
+	a.eng.MCPManager2().Reload()
+	return nil
 }
 
 // MCPRemove 删除 MCP 配置。
-func (a *App) MCPRemove(name string) error { return engine.RemoveMCP(a.ws.MCPDir(), name) }
+func (a *App) MCPRemove(name string) error {
+	if err := engine.RemoveMCP(a.ws.MCPDir(), name); err != nil {
+		return err
+	}
+	a.eng.MCPManager2().Reload()
+	return nil
+}
 
 // MCPTest 试连一台 MCP。
 func (a *App) MCPTest(name string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	a.eng.MCPManager2().Reload() // 配置可能是刚保存的
 	srv, err := a.eng.MCPManager2().Activate(ctx, name)
 	if err != nil {
 		return "", err

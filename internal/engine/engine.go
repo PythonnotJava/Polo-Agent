@@ -483,6 +483,10 @@ func splitMCPName(full string) (server, tool string, ok bool) {
 
 // activateMCP 连接并返回该 server 的工具定义。
 func (e *Engine) activateMCP(ctx context.Context, name string) ([]llm.ToolDef, error) {
+	// 先重读 .agent/.mcp：m.configs 只在 NewManager 时扫过一次，
+	// 而配置可能是刚写进来的（模型用 fs_write 自造 MCP server、或别处刚保存），
+	// 不重读就会报「没有名为 … 的 MCP 配置」——同一会话内写了也用不了。
+	e.mcp.Reload()
 	srv, err := e.mcp.Activate(ctx, name)
 	if err != nil {
 		return nil, err

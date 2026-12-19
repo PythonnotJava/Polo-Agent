@@ -143,6 +143,9 @@ func Validate(c Config) error {
 
 // PromptSection 生成 MCP 目录摘要（服务器名 + 一句话用途）。
 func (m *Manager) PromptSection() string {
+	// 目录是每轮系统提示的一部分：先重读一次，保证「刚写进 .agent/.mcp 的 server」
+	// 下一次 Run 就能出现在目录里（否则模型根本不知道它存在，也就不会去 activate）。
+	m.Reload()
 	cfgs := m.Configs()
 	var sb strings.Builder
 	sb.WriteString("## MCP 目录（已预置；命中后用 mcp_activate 连接）\n")
