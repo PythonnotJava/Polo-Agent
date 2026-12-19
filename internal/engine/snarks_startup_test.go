@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"polo-agent/internal/agent"
 )
 
 // 装配 Engine 时必须把 snarks.json 读进来（进程内只一次）。
@@ -11,6 +13,9 @@ import (
 func TestEngineLoadsSnarksAtStartup(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("POLO_CONFIG_DIR", dir)
+	// 同一个进程里别的测试可能已经触发过「只读一次」的门闩，先复位
+	agent.ResetObjectionSnarksForTest()
+	t.Cleanup(agent.ResetObjectionSnarksForTest)
 
 	e, _ := newTestEngine(t, nil)
 	_ = e

@@ -57,6 +57,13 @@ func EnsureObjectionSnarks(path string) {
 	snarkOnce.Do(func() { _ = LoadObjectionSnarks(path) })
 }
 
+// ResetObjectionSnarksForTest 只给测试用：把「进程内只读一次」的门闩复位，
+// 好让测试能以隔离的配置目录重新走一遍启动加载。
+func ResetObjectionSnarksForTest() {
+	snarkOnce = sync.Once{}
+	setSnarks(defaultObjectionSnarks)
+}
+
 // LoadObjectionSnarks 把 snarks.json 读进内存（进程启动时调一次，之后一直用内存里这份）。
 //
 //   - 文件不存在：写一份默认的出来（方便用户改），内存里先用默认词池。
