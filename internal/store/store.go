@@ -257,6 +257,39 @@ func (s *Store) GetSession(id string) (*Session, error) {
 	return &se, nil
 }
 
+// SessionTitleCandidate 是「标题还是默认值、但有第一句用户消息可用」的会话。
+type SessionTitleCandidate struct {
+	ID   string
+	Text string
+}
+
+// SessionsNeedingTitle 找标题还停在默认值（或空）的会话，并带上它的第一句用户消息。
+// 老工作区里早就会话了、但当时还没做自动起名，打开时按这个补一次标题。
+func (s *Store) SessionsNeedingTitle() ([]SessionTitleCandidate, error) {
+	rows, err := s.db.Query(`SELECT s.id, COALESCE((
+			SELECT m.content FROM messages m
+			WHERE m.session_id = s.id AND m.role = 'user'
+			ORDER BY m.created_at, m.id LIMIT 1), '')
+		FROM sessions s
+		WHERE TRIM(COALESCE(s.title,'')) = '' OR s.title = ?
+		ORDER BY s.updated_at DESC`, DefaultSessionTitle)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []SessionTitleCandidate{}
+	for rows.Next() {
+		var c SessionTitleCandidate
+		if err := rows.Scan(&c.ID, &c.Text); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(c.Text) != "" {
+			out = append(out, c)
+		}
+	}
+	return out, rows.Err()
+}
+
 // RenameSession 只改标题（顺序按 updated_at 排，所以时间戳也一起刷新）。
 func (s *Store) RenameSession(id, title string) error {
 	s.mu.Lock()

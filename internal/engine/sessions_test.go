@@ -313,3 +313,57 @@ func TestDefaultSessionTitle(t *testing.T) {
 		t.Fatalf("新会话标题应为默认值，实际 %q", se.Title)
 	}
 }
+
+// 老工作区补标题：标题是默认值、但有第一句用户消息的会话，打开时按那句话补一个标题。
+// 已经手改过的标题不许被覆盖。
+func TestBackfillSessionTitles(t *testing.T) {
+	e, _ := newTestEngine(t, nil)
+
+	// 模拟「做自动起名之前建的老会话」：直接落库，标题停在默认值
+	old := "s-legacy-1"
+	if _, err := e.st.EnsureSession(old, e.ws.ID); err != nil {
+		t.Fatal(err)
+	}
+	_ = e.st.AddMessage(store.Message{
+		ID: "m-legacy-1", SessionID: old, Lane: string(protocol.LaneChat),
+		Role: "user", Content: "帮我写一份会议通知",
+	})
+	// 已经手改过的会话不能被覆盖
+	named := "s-legacy-2"
+	if _, err := e.st.EnsureSession(named, e.ws.ID); err != nil {
+		t.Fatal(err)
+	}
+	_ = e.st.AddMessage(store.Message{
+		ID: "m-legacy-2", SessionID: named, Lane: string(protocol.LaneChat),
+		Role: "user", Content: "查杭州天气",
+	})
+	if err := e.st.RenameSession(named, "我自己起的"); err != nil {
+		t.Fatal(err)
+	}
+	// 没有用户消息的会话不该被动（没内容可起名）
+	empty := "s-legacy-3"
+	if _, err := e.st.EnsureSession(empty, e.ws.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	n := e.BackfillSessionTitles()
+	if n != 1 {
+		t.Fatalf("应该补 1 个标题，实际 %d", n)
+	}
+	se, _ := e.st.GetSession(old)
+	if se.Title != "写一份会议通知" {
+		t.Fatalf("老会话标题没补上：%q", se.Title)
+	}
+	se2, _ := e.st.GetSession(named)
+	if se2.Title != "我自己起的" {
+		t.Fatalf("手改的标题被覆盖了：%q", se2.Title)
+	}
+	se3, _ := e.st.GetSession(empty)
+	if se3.Title != DefaultSessionTitle {
+		t.Fatalf("没消息的会话不该被改名：%q", se3.Title)
+	}
+	// 幂等：再跑一次不该有任何变化
+	if n2 := e.BackfillSessionTitles(); n2 != 0 {
+		t.Fatalf("第二次补标题应该 0 个，实际 %d", n2)
+	}
+}

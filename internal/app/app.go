@@ -122,6 +122,10 @@ func (a *App) OpenWorkspace(dir string) (*WorkspaceInfo, error) {
 	eng.SetCurrentSession(a.sessionID)
 	_ = st.SetKV("last_session", a.sessionID)
 
+	// 老工作区：标题还停在默认值、但已经有第一句话的会话，按第一句话补一个标题
+	// （这些会话是在做自动起名之前建的，不补的话列表里永远是一排「新会话」）
+	eng.BackfillSessionTitles()
+
 	// 订阅事件 → 推给前端
 	ch, _ := bus.SubscribeAll()
 	go a.pump(ch)

@@ -200,3 +200,28 @@ func (e *Engine) DeleteSession(sessionID string) error {
 	}
 	return nil
 }
+
+// BackfillSessionTitles 给「标题还是默认值」的老会话补一个标题（按第一句用户消息）。
+// 只读一次，打开工作区时调；补完立刻广播 session.updated，左侧列表就地变。
+func (e *Engine) BackfillSessionTitles() int {
+	if e.st == nil {
+		return 0
+	}
+	cs, err := e.st.SessionsNeedingTitle()
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, c := range cs {
+		title := AutoTitle(c.Text, 18)
+		if title == "" || title == DefaultSessionTitle {
+			continue
+		}
+		if err := e.st.RenameSession(c.ID, title); err != nil {
+			continue
+		}
+		e.emitSessionUpdated(c.ID, title)
+		n++
+	}
+	return n
+}
