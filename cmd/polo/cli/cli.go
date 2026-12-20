@@ -23,7 +23,7 @@ import (
 )
 
 // Version 是构建时写入的版本号。
-var Version = "2.1.0"
+var Version = "0.0.1"
 
 // Main 是 CLI 入口。
 func Main(args []string) int {

@@ -498,7 +498,7 @@ func (c *stdioConn) send(ctx context.Context, method string, params any) (*rpcRe
 func (c *stdioConn) initialize(ctx context.Context) error {
 	resp, err := c.send(ctx, "initialize", map[string]any{
 		"protocolVersion": "2024-11-05",
-		"clientInfo":      map[string]any{"name": "polo-agent", "version": "2.1"},
+		"clientInfo":      map[string]any{"name": "polo-agent", "version": "0.0.1"},
 		"capabilities":    map[string]any{},
 	})
 	if err != nil {
@@ -607,7 +607,7 @@ func (h *httpConn) initialize(ctx context.Context) error {
 	h.nextID++
 	_, err := h.post(ctx, "initialize", map[string]any{
 		"protocolVersion": "2024-11-05",
-		"clientInfo":      map[string]any{"name": "polo-agent", "version": "2.1"},
+		"clientInfo":      map[string]any{"name": "polo-agent", "version": "0.0.1"},
 	}, h.nextID)
 	return err
 }
