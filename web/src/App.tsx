@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { useStore } from './store';
+import { useStore, type SessionItem } from './store';
 import { api, onEvent } from './bridge';
-import { uiAlert, uiPickDir, uiPrompt } from './dialogs';
+import { uiAlert, uiConfirm, uiPickDir, uiPrompt } from './dialogs';
 import { ModelsPanel } from './ModelsPanel';
 import { WatchPanel } from './WatchPanel';
 import { PrefsPanel } from './PrefsPanel';
@@ -11,6 +11,40 @@ import { ObjectionCard } from './ObjectionCard';
 import { ApprovalDialog } from './ApprovalDialog';
 import { RunStrip, RouteTag, ObservationCard, SubAgentBoard, PhaseStrip, stateLabel } from './components';
 import type { EventEnvelope, WorkspaceInfo } from './protocol';
+
+/** 重拉左侧会话列表。 */
+async function reloadSessions() {
+  try {
+    const list = await api.listSessions();
+    useStore.getState().setSessions(
+      (list ?? []).map((x: any) => ({
+        id: x.id ?? x.ID,
+        title: x.title ?? x.Title ?? '新会话',
+        updatedAt: x.updatedAt ?? x.UpdatedAt,
+        createdAt: x.createdAt ?? x.CreatedAt,
+      })),
+    );
+  } catch {
+    /* 桥接没就绪：忽略 */
+  }
+}
+
+/** 把某个会话的历史铺进 feed（重开 / 切会话时）。 */
+async function loadHistory(sessionId: string) {
+  if (!sessionId) return;
+  try {
+    const h = await api.history(sessionId);
+    useStore.getState().applyHistory(h);
+    // Run 的运行条也要跟着换（runs 里是快照，不是事件流）
+    try {
+      useStore.getState().setRuns(await api.runs(sessionId));
+    } catch {
+      /* 忽略 */
+    }
+  } catch {
+    /* 没有历史就是这个会话还空着 */
+  }
+}
 
 export function App() {
   const s = useStore();
@@ -77,6 +111,9 @@ export function App() {
           const [w, o] = await Promise.all([api.watchers(), api.observations(200)]);
           useStore.getState().setWatchers(w ?? []);
           useStore.getState().setObservations(o ?? []);
+          // 会话列表 + 当前会话的历史（重启后要把上次的对话铺回来）
+          await reloadSessions();
+          if (st.sessionId) await loadHistory(st.sessionId);
         }
       } catch {
         /* 桥接还没就绪：忽略，等用户手动选工作区 */
@@ -341,9 +378,13 @@ function LeftPanel() {
       const info = await api.openWorkspace(dir);
       useStore.getState().setWorkspace(info as WorkspaceInfo);
       useStore.getState().rememberWorkspace(info.root);
-      const id = await api.createSession();
-      useStore.getState().setSession(id);
+      // 后端已经按这个工作区自己的 last_session 恢复了当前会话；这里只把它读回来。
+      // 以前这里硬 createSession，结果每换一次工作区就多一个空会话、上次的对话看不见了。
+      const st = await api.getStatus();
+      useStore.getState().setSession(st?.sessionId ?? '');
       useStore.getState().reset();
+      await reloadSessions();
+      if (st?.sessionId) await loadHistory(st.sessionId);
       // reset 把 watchers / observations 清空了（它们是工作区级的）→ 立刻拉新工作区的那一份
       try {
         const [w, o] = await Promise.all([api.watchers(), api.observations(200)]);
@@ -354,6 +395,18 @@ function LeftPanel() {
       }
     } catch (e: any) {
       await uiAlert({ title: '打开失败', message: String(e?.message ?? e) });
+    }
+  };
+
+  // 新建会话：后端建 → 前端切过去 → 清掉上一屏的 feed
+  const newSession = async () => {
+    try {
+      const id = await api.createSession();
+      useStore.setState({ sessionId: id });
+      useStore.getState().resetSession();
+      useStore.getState().upsertSession(id, '新会话');
+    } catch (e: any) {
+      await uiAlert({ title: '新建会话失败', message: String(e?.message ?? e) });
     }
   };
 
@@ -381,14 +434,130 @@ function LeftPanel() {
         </button>
       </div>
       <hr className="rv-divider" />
-      <div className="rv-label">会话</div>
-      <div className="rv-scroll-list" style={{ marginTop: 6 }}>
+      <div className="rv-row" style={{ marginBottom: 6 }}>
+        <span className="rv-label">会话</span>
+        <span className="rv-grow" />
+        <button
+          className="rv-btn"
+          style={{ padding: '2px 8px' }}
+          title="新建会话"
+          disabled={!s.workspace}
+          onClick={() => void newSession()}
+        >
+          ＋ 新会话
+        </button>
+      </div>
+      <div className="rv-scroll-list">
         {s.sessions.length === 0 && <div className="rv-empty">（暂无会话）</div>}
+        {s.sessions.map((se) => (
+          <SessionRow key={se.id} se={se} active={se.id === s.sessionId} />
+        ))}
       </div>
       <hr className="rv-divider" />
       <div className="rv-label">监听 ({s.watchers.length})</div>
     </div>
   );
+}
+
+/** 左侧会话列表的一行：点一下切过去，悬停出「改名 / 删除」。 */
+function SessionRow({ se, active }: { se: SessionItem; active: boolean }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(se.title);
+
+  const commit = async () => {
+    const t = draft.trim();
+    setEditing(false);
+    if (!t || t === se.title) return;
+    useStore.getState().upsertSession(se.id, t);
+    try {
+      await api.renameSession(se.id, t);
+    } catch (e: any) {
+      useStore.getState().upsertSession(se.id, se.title);
+      await uiAlert({ title: '改名失败', message: String(e?.message ?? e) });
+    }
+  };
+
+  const remove = async () => {
+    const ok = await uiConfirm({
+      title: '删除会话',
+      message: `删掉「${se.title || '新会话'}」？它的消息和任务记录会一起删掉，不能恢复。`,
+      danger: true,
+      okText: '删除',
+    });
+    if (!ok) return;
+    try {
+      await api.deleteSession(se.id);
+      useStore.getState().dropSession(se.id);
+      if (active) {
+        const next = useStore.getState().sessions[0];
+        if (next) await switchTo(next.id);
+        else useStore.getState().resetSession();
+      }
+    } catch (e: any) {
+      await uiAlert({ title: '删除失败', message: String(e?.message ?? e) });
+    }
+  };
+
+  return (
+    <div
+      className={'rv-item rv-session-row' + (active ? ' rv-item-active' : '')}
+      title={se.title}
+      onClick={() => {
+        if (!editing && !active) void switchTo(se.id);
+      }}
+    >
+      {editing ? (
+        <input
+          className="rv-session-input"
+          autoFocus
+          value={draft}
+          onClick={(e) => e.stopPropagation()}
+          onFocus={(e) => e.currentTarget.select()}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={() => void commit()}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') void commit();
+            if (e.key === 'Escape') {
+              setDraft(se.title);
+              setEditing(false);
+            }
+          }}
+        />
+      ) : (
+        <span className="rv-truncate rv-grow">{se.title || '新会话'}</span>
+      )}
+      {!editing && (
+        <span className="rv-session-actions" onClick={(e) => e.stopPropagation()}>
+          <button
+            className="rv-icon-btn"
+            title="重命名"
+            onClick={() => {
+              setDraft(se.title);
+              setEditing(true);
+            }}
+          >
+            改名
+          </button>
+          <button className="rv-icon-btn" title="删除会话" onClick={() => void remove()}>
+            删除
+          </button>
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** 切到某个会话：后端换当前会话 → 清当前屏 → 铺回它的历史。 */
+async function switchTo(id: string) {
+  try {
+    await api.switchSession(id);
+  } catch (e: any) {
+    await uiAlert({ title: '切换会话失败', message: String(e?.message ?? e) });
+    return;
+  }
+  useStore.getState().setSession(id);
+  useStore.getState().resetSession();
+  await loadHistory(id);
 }
 
 function RightPanel() {

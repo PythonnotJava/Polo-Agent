@@ -13,6 +13,7 @@ import (
 	"polo-agent/internal/approval"
 	"polo-agent/internal/llm"
 	"polo-agent/internal/protocol"
+	"polo-agent/internal/store"
 	"polo-agent/internal/tools"
 )
 
@@ -32,6 +33,23 @@ func (r *runtimeImpl) WorkspaceRoot() string   { return r.e.ws.Root }
 func (r *runtimeImpl) Emit(lane protocol.Lane, runID string, typ protocol.EventType, payload any) {
 	if runID == "" {
 		runID = r.runID
+	}
+	// 对话轨的最终回复要落库：以前只发事件不落库，重启后历史里就只剩「你」说的话，
+	// 助手的回答凭空消失。任务轨的最终回复由 run.go 自己落（带 card=run_done），这里只管对话轨。
+	if typ == protocol.EvMessageCompleted && strings.HasPrefix(runID, "chat:") {
+		if m, ok := payload.(map[string]any); ok {
+			role, _ := m["role"].(string)
+			content, _ := m["content"].(string)
+			final, _ := m["final"].(bool)
+			if role == "assistant" && final && strings.TrimSpace(content) != "" {
+				if sid := sessionFromChatRunID(runID); sid != "" {
+					_ = r.e.st.AddMessage(store.Message{
+						ID: newID("m"), SessionID: sid, Lane: string(protocol.LaneChat),
+						Role: "assistant", Content: content, MetaJSON: `{"lane":"chat"}`,
+					})
+				}
+			}
+		}
 	}
 	r.e.emit(lane, runID, typ, payload)
 }

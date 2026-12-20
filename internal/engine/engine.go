@@ -243,6 +243,10 @@ func (e *Engine) emit(lane protocol.Lane, runID string, typ protocol.EventType, 
 	if runID != "" {
 		if rc := e.runCtx(runID); rc != nil {
 			sid = rc.Run.SessionID
+		} else if csid := sessionFromChatRunID(runID); csid != "" {
+			// 对话轨的 runID 是 "chat:<sessionID>"：不能落到「当前会话」上，
+			// 多会话并存时会把 A 的话记到 B 的头上。
+			sid = csid
 		}
 	}
 	return e.bus.Publish(protocol.EventEnvelope{

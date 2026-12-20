@@ -9,6 +9,9 @@ interface GoBridge {
   SendMessage?(sessionId: string, text: string): Promise<void>;
   CreateSession?(): Promise<string>;
   ListSessions?(): Promise<any[]>;
+  SwitchSession?(sessionId: string): Promise<void>;
+  RenameSession?(sessionId: string, title: string): Promise<void>;
+  DeleteSession?(sessionId: string): Promise<void>;
   CancelRun?(runId: string): Promise<void>;
   PauseRun?(runId: string): Promise<void>;
   ResumeRun?(runId: string): Promise<void>;
@@ -85,6 +88,9 @@ export const api = {
   sendMessage: (sessionId: string, text: string) => call('SendMessage', sessionId, text),
   createSession: () => call('CreateSession'),
   listSessions: () => call('ListSessions'),
+  switchSession: (sessionId: string) => call('SwitchSession', sessionId),
+  renameSession: (sessionId: string, title: string) => call('RenameSession', sessionId, title),
+  deleteSession: (sessionId: string) => call('DeleteSession', sessionId),
   cancelRun: (runId: string) => call('CancelRun', runId),
   pauseRun: (runId: string) => call('PauseRun', runId),
   resumeRun: (runId: string) => call('ResumeRun', runId),

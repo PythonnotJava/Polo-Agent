@@ -456,6 +456,34 @@ body {
 .rv-item:hover { background: var(--rv-oxidize); color: var(--rv-ink-deep); }
 .rv-item-active { border-color: var(--rv-ink-deep); background: var(--rv-oxidize); }
 
+/* 左侧会话行：标题 + 悬停才露出的「改名 / 删除」 */
+.rv-session-row { display: flex; align-items: center; gap: 6px; }
+.rv-session-actions { display: none; align-items: center; gap: 2px; }
+.rv-session-row:hover .rv-session-actions,
+.rv-session-row.rv-item-active .rv-session-actions { display: inline-flex; }
+.rv-icon-btn {
+  border: var(--rv-bw) solid transparent;
+  background: transparent;
+  color: var(--rv-ink-deep);
+  font-size: 11px;
+  line-height: 1.2;
+  padding: 1px 4px;
+  cursor: pointer;
+  opacity: 0.6;
+  white-space: nowrap;
+}
+.rv-icon-btn:hover { opacity: 1; border-color: var(--rv-border); background: var(--rv-paper); }
+.rv-session-input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--rv-ink-deep);
+  background: var(--rv-paper);
+  border: var(--rv-bw) solid var(--rv-ink-deep);
+  padding: 1px 4px;
+}
+
 .rv-row { display: flex; align-items: center; gap: 8px; }
 .rv-grow { flex: 1; min-width: 0; }
 .rv-truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -65,6 +65,12 @@ func (a *App) OpenWorkspace(dir string) (*WorkspaceInfo, error) {
 			a.st.Close()
 		}
 	}
+	// 切走工作区要把上一个工作区的锁放掉：句柄留着的话，那个目录的 workspace.lock
+	// 一直算「有人占着」，之后再打开它会被判「已有一个 Polo 实例在写」。
+	if a.ws != nil {
+		a.ws.Unlock()
+		a.ws = nil
+	}
 	ws, err := workspace.Open(dir)
 	if err != nil {
 		return nil, err
@@ -94,16 +100,27 @@ func (a *App) OpenWorkspace(dir string) (*WorkspaceInfo, error) {
 	// 崩溃安全：把上次 running/queued 标 interrupted；未落结果的工具调用标 unknown
 	nRuns, nCalls, _ := eng.RecoverInterrupted()
 
-	// 恢复上次的会话（否则重开后看不到上次的 Run / 历史）；没有就新建一个
-	if a.sessionID == "" {
-		if last, ok, _ := st.GetKV("last_session"); ok && last != "" {
+	// 恢复上次的会话（否则重开后看不到上次的 Run / 历史）；没有就新建一个。
+	// 注意：这里必须无条件按「这个工作区自己的 kv」来定 —— 以前只在 a.sessionID=="" 时才恢复，
+	// 结果换了工作区之后还拿着上一个工作区的 sessionId，新工作区打开就是空对话。
+	// kv 表在 state.db 里，每个工作区各有一份，所以切工作区读到的自然就是它自己的 last_session。
+	a.sessionID = ""
+	if last, ok, _ := st.GetKV("last_session"); ok && last != "" {
+		if se, err := st.GetSession(last); err != nil || se != nil {
 			a.sessionID = last
-		} else {
-			a.sessionID = fmt.Sprintf("s-%d", time.Now().UnixNano())
 		}
-		eng.EnsureSession(a.sessionID)
-		_ = st.SetKV("last_session", a.sessionID)
 	}
+	if a.sessionID == "" {
+		if rows, err := st.ListSessions(); err == nil && len(rows) > 0 {
+			a.sessionID = rows[0].ID // 没有 last_session 记录时，用最近更新的那个会话
+		}
+	}
+	if a.sessionID == "" {
+		a.sessionID = fmt.Sprintf("s-%d", time.Now().UnixNano())
+	}
+	eng.EnsureSession(a.sessionID)
+	eng.SetCurrentSession(a.sessionID)
+	_ = st.SetKV("last_session", a.sessionID)
 
 	// 订阅事件 → 推给前端
 	ch, _ := bus.SubscribeAll()
@@ -221,6 +238,7 @@ func (a *App) CreateSession() (string, error) {
 	id := fmt.Sprintf("s-%d", time.Now().UnixNano())
 	if a.eng != nil {
 		a.eng.EnsureSession(id)
+		a.eng.SetCurrentSession(id)
 	}
 	a.mu.Lock()
 	a.sessionID = id
@@ -229,6 +247,10 @@ func (a *App) CreateSession() (string, error) {
 	if st != nil {
 		_ = st.SetKV("last_session", id)
 	}
+	a.emit(protocol.EventEnvelope{
+		SessionID: id, Lane: protocol.LaneChat, Type: protocol.EvSessionCreated,
+		Payload: mustJSON(map[string]any{"sessionId": id, "title": store.DefaultSessionTitle}),
+	})
 	return id, nil
 }
 
@@ -238,6 +260,75 @@ func (a *App) ListSessions() ([]store.Session, error) {
 		return []store.Session{}, nil
 	}
 	return a.st.ListSessions()
+}
+
+// SwitchSession 切换当前会话（左侧列表点选）。
+func (a *App) SwitchSession(sessionID string) error {
+	a.mu.Lock()
+	eng, st := a.eng, a.st
+	a.mu.Unlock()
+	if eng == nil || st == nil {
+		return fmt.Errorf("请先打开工作区")
+	}
+	if strings.TrimSpace(sessionID) == "" {
+		return fmt.Errorf("sessionId 为空")
+	}
+	// 该 id 必须真的存在（老 KV / 手输的假 id 不该被当成会话）
+	se, err := st.GetSession(sessionID)
+	if err != nil {
+		return err
+	}
+	if se == nil {
+		eng.EnsureSession(sessionID)
+	}
+	a.mu.Lock()
+	a.sessionID = sessionID
+	a.mu.Unlock()
+	eng.EnsureSession(sessionID)
+	eng.SetCurrentSession(sessionID)
+	_ = st.SetKV("last_session", sessionID)
+	return nil
+}
+
+// RenameSession 改会话标题。
+func (a *App) RenameSession(sessionID, title string) error {
+	a.mu.Lock()
+	eng := a.eng
+	sid := a.sessionID
+	a.mu.Unlock()
+	if eng == nil {
+		return fmt.Errorf("请先打开工作区")
+	}
+	if sessionID == "" {
+		sessionID = sid
+	}
+	return eng.RenameSession(sessionID, title)
+}
+
+// DeleteSession 删掉一个会话（连同它的消息 / Run / 事件）。
+// 删的是当前会话时，自动切到剩下最近的一个；一个都不剩就新建一个，界面永远有个可用的会话。
+func (a *App) DeleteSession(sessionID string) error {
+	a.mu.Lock()
+	eng, st, cur := a.eng, a.st, a.sessionID
+	a.mu.Unlock()
+	if eng == nil || st == nil {
+		return fmt.Errorf("请先打开工作区")
+	}
+	if sessionID == "" {
+		return fmt.Errorf("sessionId 为空")
+	}
+	if err := eng.DeleteSession(sessionID); err != nil {
+		return err
+	}
+	if cur != sessionID {
+		return nil
+	}
+	rest, err := st.ListSessions()
+	if err == nil && len(rest) > 0 {
+		return a.SwitchSession(rest[0].ID)
+	}
+	_, err = a.CreateSession()
+	return err
 }
 
 // SendMessage 发一条消息。
@@ -251,6 +342,7 @@ func (a *App) SendMessage(sessionID, text string) error {
 	a.mu.Lock()
 	a.sessionID = sessionID
 	a.mu.Unlock()
+	a.eng.SetCurrentSession(sessionID)
 	go a.eng.SendMessage(sessionID, text)
 	return nil
 }
@@ -262,6 +354,7 @@ func (a *App) ensureSession() string {
 		a.sessionID = fmt.Sprintf("s-%d", time.Now().UnixNano())
 		if a.eng != nil {
 			a.eng.EnsureSession(a.sessionID)
+			a.eng.SetCurrentSession(a.sessionID)
 		}
 	}
 	return a.sessionID
@@ -771,7 +864,9 @@ func LastWorkspace() string {
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(string(b))
+	// 用记事本 / PowerShell 改过这个文件会带上 UTF-8 BOM，不剥掉的话路径第一位是 U+FEFF，
+	// OpenWorkspace 直接报「目录不存在」，上次的工作区就静默恢复不了了。
+	return strings.TrimSpace(strings.TrimPrefix(string(b), "\ufeff"))
 }
 
 // rememberWorkspace 记下上次打开的工作区。

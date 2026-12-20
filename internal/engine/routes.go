@@ -106,6 +106,8 @@ func (e *Engine) rememberRoute(sessionID, disp, runID, content string) {
 // 返回 routeId（事件 seq）。
 func (e *Engine) SendMessage(sessionID, text string) int64 {
 	sc := e.EnsureSession(sessionID)
+	// 第一句话进来时给会话自动起名（标题还是默认值才动手）
+	e.maybeAutoTitle(sessionID, text)
 	sc.mu.Lock()
 	sc.lastUserText = text
 	sc.mu.Unlock()

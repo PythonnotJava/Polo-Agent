@@ -18,6 +18,13 @@ export interface ObservationRow {
   events: number; paths?: string[]; sink?: string; at?: string; createdAt?: string;
 }
 
+export interface SessionItem {
+  id: string;
+  title: string;
+  updatedAt?: string;
+  createdAt?: string;
+}
+
 export type FeedItem =
   | { kind: 'msg'; id: string; role: 'user' | 'assistant'; content: string; lane?: string; runId?: string; tag?: string }
   | { kind: 'selfcheck'; id: string; sc: SelfCheck; runId?: string }
@@ -37,7 +44,7 @@ interface State {
   /** 最近用过的工作区路径（弹窗里给快捷建议） */
   recentWorkspaces: string[];
   sessionId: string;
-  sessions: { id: string; title: string }[];
+  sessions: SessionItem[];
   feed: FeedItem[];
   runs: Record<string, RunInfo>;
   subAgents: Record<string, any[]>;
@@ -63,6 +70,11 @@ interface State {
   setTheme: (t: 'retro' | 'terminal') => void;
   rememberWorkspace: (dir: string) => void;
   setSession: (id: string) => void;
+  setSessions: (list: SessionItem[]) => void;
+  upsertSession: (id: string, title?: string) => void;
+  dropSession: (id: string) => void;
+  setFeed: (feed: FeedItem[]) => void;
+  setRuns: (list: any[]) => void;
   setWatchers: (w: WatcherConfig[]) => void;
   setObservations: (o: ObservationRow[]) => void;
   setPrefs: (p: any) => void;
@@ -79,6 +91,10 @@ interface State {
   resolveObjectionLocal: (id: string, choice: 'accept' | 'override') => void;
   resolveApprovalLocal: (id: string, decision: string) => void;
   reset: () => void;
+  /** 只清「会话级」的界面状态（换会话用；watchers / observations 是工作区级的，不能清） */
+  resetSession: () => void;
+  /** 用 History 接口返回的快照把 feed / runs 铺回来（重启后与切换会话时） */
+  applyHistory: (h: any) => void;
 }
 
 let feedSeq = 0;
@@ -123,6 +139,30 @@ export const useStore = create<State>((set, get) => ({
       return { recentWorkspaces: list };
     }),
   setSession: (id) => set({ sessionId: id }),
+  setSessions: (list) => set({ sessions: list }),
+  // 新会话冒出来 / 标题变了（自动起名、手改）都在这里落到列表上，不用整表重拉
+  upsertSession: (id, title) =>
+    set((s) => {
+      const i = s.sessions.findIndex((x) => x.id === id);
+      if (i < 0) {
+        return { sessions: [{ id, title: title ?? '新会话' }, ...s.sessions] };
+      }
+      if (title === undefined) return s;
+      const next = [...s.sessions];
+      next[i] = { ...next[i], title };
+      return { sessions: next };
+    }),
+  dropSession: (id) => set((s) => ({ sessions: s.sessions.filter((x) => x.id !== id) })),
+  setFeed: (feed) => set({ feed }),
+  setRuns: (list) => {
+    const runs: Record<string, RunInfo> = {};
+    for (const r of list ?? []) {
+      const id = r.runId ?? r.ID ?? '';
+      if (!id) continue;
+      runs[id] = { runId: id, goal: r.goal ?? r.Goal ?? '', state: r.state ?? r.State ?? 'queued', phase: r.phase ?? r.Phase };
+    }
+    set({ runs });
+  },
   setWatchers: (w) => set({ watchers: w }),
   setObservations: (o) => set({ observations: o }),
   setPrefs: (p) => set({ prefs: p }),
@@ -173,16 +213,75 @@ export const useStore = create<State>((set, get) => ({
       observations: [],
     }),
 
+  resetSession: () =>
+    set({
+      feed: [],
+      runs: {},
+      subAgents: {},
+      loadedSkills: [],
+      activatedMCP: [],
+      lastSelfCheck: null,
+      lastSeq: 0,
+      thinking: false,
+      thinkingMs: 0,
+      drawerRunId: null,
+    }),
+
+  applyHistory: (h) => {
+    const msgs: any[] = Array.isArray(h?.messages) ? h.messages : [];
+    const feed: FeedItem[] = [];
+    for (const m of msgs) {
+      let card = '';
+      try {
+        card = JSON.parse(m?.metaJson || '{}')?.card ?? '';
+      } catch {
+        card = '';
+      }
+      const content = String(m?.content ?? '');
+      if (m?.role === 'user') {
+        feed.push({ kind: 'msg', id: String(m.id), role: 'user', content, lane: m.lane });
+      } else if (card === 'run_done') {
+        feed.push({ kind: 'run_done', id: String(m.id), runId: String(m.runId ?? ''), content });
+      } else if (card === 'observation') {
+        feed.push({ kind: 'msg', id: String(m.id), role: 'assistant', content, tag: '观察' });
+      } else {
+        feed.push({ kind: 'msg', id: String(m.id), role: 'assistant', content, lane: m.lane });
+      }
+    }
+    const runs: Record<string, RunInfo> = {};
+    for (const r of Array.isArray(h?.runs) ? h.runs : []) {
+      const id = r?.ID ?? r?.id ?? r?.runId ?? '';
+      if (!id) continue;
+      runs[id] = { runId: id, goal: r?.Goal ?? r?.goal ?? '', state: (r?.State ?? r?.state ?? 'queued') as any };
+    }
+    set({ feed, runs, subAgents: {}, loadedSkills: [], activatedMCP: [], lastSelfCheck: null, lastSeq: 0 });
+  },
+
   applyEvent: (ev) => {
     const s = get();
     if (ev.seq <= s.lastSeq) return; // 幂等：重放不重复处理
     set({ lastSeq: ev.seq });
+    // 多会话：别的会话的事件不该混进当前 feed。
+    // workspace.opened 与 session.* 是工作区级 / 会话列表级的信息，任何会话都要照收。
+    const always = ev.type === 'workspace.opened' || ev.type === 'session.created' || ev.type === 'session.updated';
+    if (!always && ev.sessionId && s.sessionId && ev.sessionId !== s.sessionId) return;
+
     const p: any = ev.payload ?? {};
 
     switch (ev.type) {
       case 'workspace.opened':
         set({ workspace: p as WorkspaceInfo });
         break;
+      case 'session.created': {
+        const id = p.sessionId ?? ev.sessionId;
+        if (id) get().upsertSession(id, p.title);
+        break;
+      }
+      case 'session.updated': {
+        const id = p.sessionId ?? ev.sessionId;
+        if (id && typeof p.title === 'string') get().upsertSession(id, p.title);
+        break;
+      }
       case 'message.completed': {
         if (p.role === 'user') {
           set({

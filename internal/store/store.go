@@ -181,6 +181,9 @@ func now() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
 // ---- 会话 ----
 
+// DefaultSessionTitle 是新建会话的默认标题（拿到第一条用户消息后会被自动起名替换）。
+const DefaultSessionTitle = "新会话"
+
 // Session 是一次对话会话。
 type Session struct {
 	ID          string `json:"id"`
@@ -202,10 +205,10 @@ func (s *Store) EnsureSession(id, wsID string) (*Session, error) {
 	}
 	ts := now()
 	if _, err := s.db.Exec(`INSERT INTO sessions(id, workspace_id, title, created_at, updated_at) VALUES(?,?,?,?,?)`,
-		id, wsID, "新会话", ts, ts); err != nil {
+		id, wsID, DefaultSessionTitle, ts, ts); err != nil {
 		return nil, err
 	}
-	return &Session{ID: id, WorkspaceID: wsID, Title: "新会话", CreatedAt: ts, UpdatedAt: ts}, nil
+	return &Session{ID: id, WorkspaceID: wsID, Title: DefaultSessionTitle, CreatedAt: ts, UpdatedAt: ts}, nil
 }
 
 // ListSessions 按更新时间倒序返回会话。
@@ -236,6 +239,56 @@ func (s *Store) TouchSession(id, title string) error {
 	}
 	_, err := s.db.Exec(`UPDATE sessions SET updated_at=? WHERE id=?`, now(), id)
 	return err
+}
+
+// GetSession 取一个会话（不存在时返回 nil, nil）。
+func (s *Store) GetSession(id string) (*Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var se Session
+	err := s.db.QueryRow(`SELECT id, workspace_id, title, created_at, updated_at FROM sessions WHERE id=?`, id).
+		Scan(&se.ID, &se.WorkspaceID, &se.Title, &se.CreatedAt, &se.UpdatedAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &se, nil
+}
+
+// RenameSession 只改标题（顺序按 updated_at 排，所以时间戳也一起刷新）。
+func (s *Store) RenameSession(id, title string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE sessions SET title=?, updated_at=? WHERE id=?`, title, now(), id)
+	return err
+}
+
+// DeleteSession 删掉一个会话以及它的全部从属数据：
+// messages / runs / tool_calls / self_checks / clarifications / objections / approvals / events。
+// watchers 与 observations 是工作区级的，不跟着会话删。
+func (s *Store) DeleteSession(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	for _, t := range []string{
+		"messages", "runs", "tool_calls", "self_checks",
+		"clarifications", "objections", "approvals", "events",
+	} {
+		if _, err := tx.Exec(`DELETE FROM `+t+` WHERE session_id=?`, id); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM sessions WHERE id=?`, id); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return tx.Commit()
 }
 
 // ---- 消息 ----
