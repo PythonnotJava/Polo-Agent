@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"polo-agent/internal/buildinfo"
 	"polo-agent/internal/engine"
 	"polo-agent/internal/eval3r"
 	"polo-agent/internal/eventbus"
@@ -23,7 +24,7 @@ import (
 )
 
 // Version 是构建时写入的版本号。
-var Version = "0.0.1"
+var Version = buildinfo.Version
 
 // Main 是 CLI 入口。
 func Main(args []string) int {

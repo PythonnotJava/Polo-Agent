@@ -50,21 +50,6 @@ func (e *Engine) safePoint(runID string) ([]agent.InboxItem, bool) {
 
 // ---- 对话轨一轮 ----
 
-// runChatTurn 让对话轨（同一内核 Role=Chat）跑一轮。
-// 具体实现收敛到 chat_lane.go 的 runChatTurnFor（它带 ContextWindow / MaxOutputTokens 与规则兜底）。
-func (e *Engine) runChatTurn(sc *SessionCtx, text string) string {
-	e.runChatTurnFor(sc, text)
-	return "handled"
-}
-
-func (e *Engine) chatSeq(sc *SessionCtx) {
-	sc.chatMu.Lock()
-	sc.chatSeqN++
-	sc.chatMu.Unlock()
-}
-
-func (e *Engine) chatModelName() string { return e.chatModelCard().Model }
-
 // chatWhitelist 是对话轨的工具白名单：**不能调能力工具**。
 // 只允许控制类：route_message / run_list / run_inspect / pref_set / watch_* / ask_user / raise_objection。
 // 注意 raise_objection 必须在里面 —— 对话轨的职责之一就是「承载反问卡 / 反驳卡」，

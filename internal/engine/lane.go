@@ -194,17 +194,6 @@ func (e *Engine) persistRun(rc *RunCtx) {
 
 // ---- 对话轨（L0）----
 
-// chatLane 处理一条用户消息：先规则，再对话轨模型，最后落地处置。
-func (e *Engine) chatLane(sc *SessionCtx, text string) {
-	// 1) 规则路由（零成本）
-	if disp, runID, reason, ok := e.ruleRoute(sc, text); ok {
-		e.applyRoute(sc, disp, runID, text, reason, "rule")
-		return
-	}
-	// 2) 对话轨模型
-	e.chatModelRoute(sc, text)
-}
-
 // ruleRoute 第一级：规则（零成本，命中即走）。
 func (e *Engine) ruleRoute(sc *SessionCtx, text string) (protocol.Disposition, string, string, bool) {
 	t := strings.TrimSpace(text)
@@ -277,14 +266,13 @@ func (e *Engine) activeRuns(sc *SessionCtx) []*RunCtx {
 }
 
 // applyRoute 落地一个路由决定。
-func (e *Engine) applyRoute(sc *SessionCtx, disp protocol.Disposition, runID, text, reason, by string) {
-	e.emit(protocol.LaneChat, "", protocol.EvRouteDecided, map[string]any{
-		"disposition": string(disp), "runId": runID, "reason": reason, "by": by,
+func (e *Engine) applyRoute(sc *SessionCtx, disp protocol.Disposition, runID, text, reason string, async bool) {
+	e.Emit(protocol.LaneChat, sc.ID, "", protocol.EvRouteDecided, map[string]any{
+		"disposition": string(disp), "runId": runID, "reason": reason, "by": "rule",
 	})
 	switch disp {
 	case protocol.DispChat, protocol.DispAnswerNow:
-		// 由对话轨直接回答（调用 chatModelReply）
-		e.chatReply(sc, text)
+		e.dispatchChat(sc, text, async)
 	case protocol.DispSteer:
 		e.steerRun(sc, runID, text)
 	case protocol.DispInterject:
@@ -292,9 +280,7 @@ func (e *Engine) applyRoute(sc *SessionCtx, disp protocol.Disposition, runID, te
 	case protocol.DispNewRun:
 		e.createRunFromMessage(sc, text)
 	case protocol.DispQueue:
-		sc.mu.Lock()
-		sc.queue = append(sc.queue, text)
-		sc.mu.Unlock()
+		sc.enqueueTask(text)
 	case protocol.DispClarify:
 		e.chatClarify(sc, text)
 	}
@@ -303,7 +289,7 @@ func (e *Engine) applyRoute(sc *SessionCtx, disp protocol.Disposition, runID, te
 // steerRun 把消息写进该 Run 的 inbox（下一个安全点生效）。
 func (e *Engine) steerRun(sc *SessionCtx, runID, text string) {
 	rc := e.runCtx(runID)
-	if rc == nil {
+	if rc == nil || rc.Run.SessionID != sc.ID {
 		e.createRunFromMessage(sc, text)
 		return
 	}
@@ -319,7 +305,7 @@ func (e *Engine) steerRun(sc *SessionCtx, runID, text string) {
 // interjectRun 取消当前 Run 的工具调用 → paused → 带着这句话重新规划。
 func (e *Engine) interjectRun(sc *SessionCtx, runID, text string) {
 	rc := e.runCtx(runID)
-	if rc == nil {
+	if rc == nil || rc.Run.SessionID != sc.ID {
 		e.createRunFromMessage(sc, text)
 		return
 	}
@@ -356,24 +342,11 @@ func (e *Engine) chatClarify(sc *SessionCtx, text string) {
 		{"id": "new_run", "label": "另起一件", "effect": "新建一个任务"},
 	}
 	// 用对话轨的提问卡（阻塞对话轨这一轮，不影响 Run）
-	e.emit(protocol.LaneChat, "", protocol.EvClarificationAsked, map[string]any{
+	e.Emit(protocol.LaneChat, sc.ID, "", protocol.EvClarificationAsked, map[string]any{
 		"clarificationId": newID("q"), "question": "这句话是给正在跑的任务，还是另起一件？",
 		"understanding": "我不确定你这句是补充给 " + rc.Run.ID + "，还是新任务",
 		"options": options, "default": "steer", "blocking": false, "routeClarify": true,
 	})
 	// 默认假设：steer
 	e.steerRun(sc, rc.Run.ID, text)
-}
-
-// chatReply 让对话轨（Role=Chat 的同一内核实例）直接回答。
-func (e *Engine) chatReply(sc *SessionCtx, text string) {
-	e.runChatTurn(sc, text)
-}
-
-// chatModelRoute 用对话轨模型决定处置（route_message / 直接回答）。
-func (e *Engine) chatModelRoute(sc *SessionCtx, text string) {
-	switch e.runChatTurn(sc, text) {
-	case "handled":
-		return
-	}
 }

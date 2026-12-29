@@ -13,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 
+	"polo-agent/internal/buildinfo"
+
 	"github.com/tc-hib/winres"
 	"github.com/tc-hib/winres/version"
 )
@@ -23,7 +25,7 @@ const appIconID = 3
 func main() {
 	ico := flag.String("ico", "assets/icon.ico", "图标文件（.ico，含多尺寸）")
 	out := flag.String("out", "", "输出的 .syso 路径")
-	ver := flag.String("version", "0.0.1", "文件/产品版本，如 0.0.1")
+	ver := flag.String("version", buildinfo.Version, "文件/产品版本")
 	product := flag.String("product", "Polo Agent", "产品名")
 	desc := flag.String("desc", "Polo Agent —— 本地运行的桌面 Agent 工作台", "文件描述")
 	flag.Parse()

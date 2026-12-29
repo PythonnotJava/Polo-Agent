@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"polo-agent/internal/buildinfo"
 )
 
 // Config 是 .agent/.mcp/<server-name>.json。
@@ -498,7 +500,7 @@ func (c *stdioConn) send(ctx context.Context, method string, params any) (*rpcRe
 func (c *stdioConn) initialize(ctx context.Context) error {
 	resp, err := c.send(ctx, "initialize", map[string]any{
 		"protocolVersion": "2024-11-05",
-		"clientInfo":      map[string]any{"name": "polo-agent", "version": "0.0.1"},
+		"clientInfo":      map[string]any{"name": "polo-agent", "version": buildinfo.Version},
 		"capabilities":    map[string]any{},
 	})
 	if err != nil {
@@ -607,7 +609,7 @@ func (h *httpConn) initialize(ctx context.Context) error {
 	h.nextID++
 	_, err := h.post(ctx, "initialize", map[string]any{
 		"protocolVersion": "2024-11-05",
-		"clientInfo":      map[string]any{"name": "polo-agent", "version": "0.0.1"},
+		"clientInfo":      map[string]any{"name": "polo-agent", "version": buildinfo.Version},
 	}, h.nextID)
 	return err
 }

@@ -234,24 +234,20 @@ func newID(prefix string) string {
 // ---- 事件 ----
 
 func (e *Engine) emit(lane protocol.Lane, runID string, typ protocol.EventType, payload any) protocol.EventEnvelope {
-	b, _ := json.Marshal(payload)
-	if len(b) == 0 {
-		b = []byte("{}")
+	return e.Emit(lane, e.sessionForRun(runID), runID, typ, payload)
+}
+
+// sessionForRun 优先使用任务或对话所属会话，只有无归属的事件才跟随当前界面。
+func (e *Engine) sessionForRun(runID string) string {
+	if sid := sessionFromChatRunID(runID); sid != "" {
+		return sid
 	}
-	// 事件要带 sessionId：取当前 run 的 session，否则默认 session。
-	sid := e.SessionID()
 	if runID != "" {
 		if rc := e.runCtx(runID); rc != nil {
-			sid = rc.Run.SessionID
-		} else if csid := sessionFromChatRunID(runID); csid != "" {
-			// 对话轨的 runID 是 "chat:<sessionID>"：不能落到「当前会话」上，
-			// 多会话并存时会把 A 的话记到 B 的头上。
-			sid = csid
+			return rc.Run.SessionID
 		}
 	}
-	return e.bus.Publish(protocol.EventEnvelope{
-		SessionID: sid, Lane: lane, RunID: runID, Type: typ, Payload: b,
-	})
+	return e.SessionID()
 }
 
 // Emit 是给工具层用的公开版本。
@@ -272,17 +268,16 @@ func (e *Engine) Emit(lane protocol.Lane, sessionID, runID string, typ protocol.
 
 // SessionCtx 是一个会话的运行时（不是锁）。
 type SessionCtx struct {
-	ID        string
-	mu        sync.Mutex
-	chatHist  []agent.Message // 对话轨自己的历史
-	runs      map[string]*RunCtx
-	queue     []string // queued run ids
-	chatBusy  bool
-	chatMu    sync.Mutex
-	chatSeqN  int
-	// chatDepth 是对话轨的重入深度（防止 route → chat → route 递归）
-	chatDepth int
-	// lastUserText 是最近一条用户消息的原文（new_run 时当 Run 的 goal 用）
+	ID          string
+	mu          sync.Mutex
+	chatHist    []agent.Message // 对话轨自己的历史
+	runs        map[string]*RunCtx
+	queue       []string // 等当前任务结束再创建的任务原文
+	chatCtx     context.Context
+	cancelChat  context.CancelFunc
+	chatBusy    bool
+	pendingChat []string // 等待对话模型处理的用户消息，按到达顺序消费
+	// 当前轮用户原文，后续排队的消息不能覆盖它。
 	lastUserText string
 	// 对话轨最近一次路由（给 route.override 用）
 	lastRoute map[string]string
@@ -326,6 +321,7 @@ func (e *Engine) EnsureSession(id string) *SessionCtx {
 		return s
 	}
 	s := &SessionCtx{ID: id, runs: map[string]*RunCtx{}, lastRoute: map[string]string{}}
+	s.chatCtx, s.cancelChat = context.WithCancel(e.rootCtx)
 	e.sessions[id] = s
 	e.currentSession = id
 	if _, err := e.st.EnsureSession(id, e.ws.ID); err != nil {
@@ -363,7 +359,10 @@ func (e *Engine) runCtx(runID string) *RunCtx {
 
 // cancelAll 取消会话里的全部 Run。
 func (s *SessionCtx) cancelAll() {
+	s.cancelChat()
 	s.mu.Lock()
+	s.pendingChat = nil
+	s.queue = nil
 	list := make([]*RunCtx, 0, len(s.runs))
 	for _, rc := range s.runs {
 		list = append(list, rc)

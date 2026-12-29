@@ -154,7 +154,11 @@ func (t *runListTool) Spec() tools.Spec {
 	}
 }
 func (t *runListTool) Execute(ctx context.Context, call tools.Call) tools.Result {
-	rows, err := t.e.st.ListRuns(t.e.SessionID())
+	sid := call.SessionID
+	if sid == "" {
+		sid = t.e.SessionID()
+	}
+	rows, err := t.e.st.ListRuns(sid)
 	if err != nil {
 		return tools.ErrorResult("TOOL_EXECUTION_FAILED", err.Error(), "")
 	}
@@ -189,7 +193,7 @@ func (t *runInspectTool) Execute(ctx context.Context, call tools.Call) tools.Res
 		return tools.ErrorResult("INVALID_ARGS", "缺少 runId", "先用 run_list 看有哪些 Run")
 	}
 	rc := t.e.runCtx(runID)
-	if rc == nil {
+	if rc == nil || (call.SessionID != "" && rc.Run.SessionID != call.SessionID) {
 		return tools.ErrorResult("RUN_NOT_FOUND", "没有这个 Run: "+runID, "先用 run_list")
 	}
 	switch mode {

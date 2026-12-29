@@ -347,7 +347,7 @@ func (a *App) SendMessage(sessionID, text string) error {
 	a.sessionID = sessionID
 	a.mu.Unlock()
 	a.eng.SetCurrentSession(sessionID)
-	go a.eng.SendMessage(sessionID, text)
+	a.eng.SendMessageAsync(sessionID, text)
 	return nil
 }
 

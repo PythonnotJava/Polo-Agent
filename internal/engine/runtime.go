@@ -23,16 +23,24 @@ type runtimeImpl struct {
 	role      protocol.Role
 	runID     string
 	whitelist []string // 空 = 全部
+	routed    bool     // 仅用于本轮对话，route_message 串行执行
 }
 
 var _ agent.Runtime = (*runtimeImpl)(nil)
 
-func (r *runtimeImpl) SessionID() string       { return r.e.SessionID() }
+func (r *runtimeImpl) SessionID() string       { return r.e.sessionForRun(r.runID) }
 func (r *runtimeImpl) WorkspaceRoot() string   { return r.e.ws.Root }
 
 func (r *runtimeImpl) Emit(lane protocol.Lane, runID string, typ protocol.EventType, payload any) {
 	if runID == "" {
 		runID = r.runID
+	}
+	// 取消后模型仍可能返回收尾事件，不能再向已删除的会话写入。
+	if sid := sessionFromChatRunID(runID); sid != "" {
+		sc := r.e.sessionOf(sid)
+		if sc == nil || sc.chatCtx.Err() != nil {
+			return
+		}
 	}
 	// 对话轨的最终回复要落库：以前只发事件不落库，重启后历史里就只剩「你」说的话，
 	// 助手的回答凭空消失。任务轨的最终回复由 run.go 自己落（带 card=run_done），这里只管对话轨。
@@ -137,7 +145,11 @@ func (r *runtimeImpl) ExecuteTool(ctx context.Context, runID string, call tools.
 	if runID == "" {
 		runID = r.runID
 	}
-	return r.e.executeTool(ctx, r.role, runID, call)
+	res := r.e.executeTool(ctx, r.role, runID, call)
+	if r.role == protocol.RoleChat && call.Name == "route_message" && res.OK {
+		r.routed = true
+	}
+	return res
 }
 
 func (r *runtimeImpl) PathExists(rel string) bool {
@@ -211,13 +223,9 @@ func (e *Engine) mcpToolDefs(whitelist []string) []llm.ToolDef {
 // ---- 工具执行（含租约、审批、门禁后的实际调用） ----
 
 func (e *Engine) executeTool(ctx context.Context, role protocol.Role, runID string, call tools.Call) tools.Result {
-	// 对话轨的工具执行单独走一条路（只允许控制类，route_message 落地路由）
+	call.SessionID = e.sessionForRun(runID)
 	if role == protocol.RoleChat {
-		sid := sessionFromChatRunID(runID)
-		if sid == "" {
-			sid = e.SessionID()
-		}
-		return e.executeChatTool(ctx, sid, call)
+		return e.executeChatTool(ctx, call.SessionID, call)
 	}
 	start := time.Now()
 	spec, known := e.reg.SpecOf(call.Name)
@@ -286,7 +294,7 @@ func (e *Engine) executeTool(ctx context.Context, role protocol.Role, runID stri
 	// 5) 落库 pending（崩溃后标 unknown，不盲目重放）
 	rowID := e.nextID("tc")
 	argsJSON, _ := json.Marshal(call.Args)
-	_ = e.st.BeginToolCall(storeToolCall(rowID, e.SessionID(), runID, call, string(argsJSON)))
+	_ = e.st.BeginToolCall(storeToolCall(rowID, call.SessionID, runID, call, string(argsJSON)))
 
 	// 6) 执行
 	var res tools.Result

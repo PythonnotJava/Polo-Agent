@@ -9,23 +9,49 @@ import (
 	"polo-agent/internal/tools"
 )
 
-// runChatTurnFor 跑对话轨一轮（Role=Chat 的内核实例）。
-// 关键：对话轨调用 route_message 时必须由这里落地（它的 ExecuteTool 走 chat 分支）。
-func (e *Engine) runChatTurnFor(sc *SessionCtx, text string) {
-	// 递归保护：对话轨一轮里绝不允许再进一轮（否则 route → chat → route 会打转）
-	sc.chatMu.Lock()
-	if sc.chatDepth > 0 {
-		sc.chatMu.Unlock()
+// dispatchChat 同一会话只启动一个消费者。模型调用期间不持锁，插话与取消可立即执行。
+func (e *Engine) dispatchChat(sc *SessionCtx, text string, async bool) {
+	sc.mu.Lock()
+	if sc.chatCtx.Err() != nil {
+		sc.mu.Unlock()
 		return
 	}
-	sc.chatDepth++
-	sc.chatMu.Unlock()
-	defer func() {
-		sc.chatMu.Lock()
-		sc.chatDepth--
-		sc.chatMu.Unlock()
-	}()
-	e.chatSeq(sc)
+	sc.pendingChat = append(sc.pendingChat, text)
+	if sc.chatBusy {
+		sc.mu.Unlock()
+		return
+	}
+	sc.chatBusy = true
+	sc.mu.Unlock()
+
+	if async {
+		go e.drainChat(sc)
+		return
+	}
+	e.drainChat(sc)
+}
+
+func (e *Engine) drainChat(sc *SessionCtx) {
+	for {
+		sc.mu.Lock()
+		if len(sc.pendingChat) == 0 || sc.chatCtx.Err() != nil {
+			sc.pendingChat = nil
+			sc.chatBusy = false
+			sc.mu.Unlock()
+			return
+		}
+		text := sc.pendingChat[0]
+		sc.pendingChat[0] = ""
+		sc.pendingChat = sc.pendingChat[1:]
+		sc.lastUserText = text
+		sc.mu.Unlock()
+
+		e.runChatTurnFor(sc, text)
+	}
+}
+
+// runChatTurnFor 处理一轮对话。每轮独立记录是否已路由，避免依赖活动会话或历史事件数量。
+func (e *Engine) runChatTurnFor(sc *SessionCtx, text string) {
 	budget := agent.ChatBudget()
 	mc := e.chatModelCard()
 	spec := agent.AgentSpec{
@@ -51,25 +77,26 @@ func (e *Engine) runChatTurnFor(sc *SessionCtx, text string) {
 
 	sc.mu.Lock()
 	hist := append([]agent.Message{}, sc.chatHist...)
-	sc.lastUserText = text
+	historyLen := len(hist)
 	sc.mu.Unlock()
 	hist = append(hist, agent.Message{Role: "user", Content: text})
 	eng.Transcript = hist
 
-	// 记录本轮之前的事件数，判断模型是否调了 route_message
-	before := len(e.eventsOfType(protocol.EvRouteDecided))
-
-	res := eng.Run(context.Background(), &budget, &agent.RunClock{Start: nowUTC()})
+	res := eng.Run(sc.chatCtx, &budget, &agent.RunClock{Start: nowUTC()})
+	if sc.chatCtx.Err() != nil {
+		return
+	}
 
 	sc.mu.Lock()
-	sc.chatHist = eng.Transcript
+	// 保留模型响应期间新到达的 watcher 观察。
+	sc.chatHist = append(eng.Transcript, sc.chatHist[historyLen:]...)
 	sc.mu.Unlock()
 
 	if res.Outcome == "error" {
-		e.emit(protocol.LaneChat, "", protocol.EvError, map[string]any{"message": res.Reason})
+		e.Emit(protocol.LaneChat, sc.ID, "", protocol.EvError, map[string]any{"message": res.Reason})
 	}
 	// 规则兜底（D14）：模型没给路由决定时，用规则决定
-	if len(e.eventsOfType(protocol.EvRouteDecided)) == before {
+	if !rt.routed {
 		e.ruleFallback(sc, text)
 	}
 }
@@ -80,8 +107,8 @@ func (e *Engine) ruleFallback(sc *SessionCtx, text string) {
 	t := strings.TrimSpace(text)
 	if len(active) > 0 && isProgressQuestion(t) {
 		// 只记一条 route.decided —— 对话轨模型自己的文本回复就是答案。
-		// 注意：这里绝不能调 applyRoute（它会回落到 chatReply → runChatTurnFor → 递归）。
-		e.emit(protocol.LaneChat, "", protocol.EvRouteDecided, map[string]any{
+		// 此处仅记录决定，不能再发起一轮对话。
+		e.Emit(protocol.LaneChat, sc.ID, "", protocol.EvRouteDecided, map[string]any{
 			"disposition": string(protocol.DispAnswerNow),
 			"runId":       active[len(active)-1].Run.ID,
 			"reason":      "兜底规则：进度问句",
@@ -93,24 +120,11 @@ func (e *Engine) ruleFallback(sc *SessionCtx, text string) {
 		return // 纯闲聊：模型自己的文本回复就是答案
 	}
 	// 其余默认当作一件新任务（另起 Run）
-	e.emit(protocol.LaneChat, "", protocol.EvRouteDecided, map[string]any{
+	e.Emit(protocol.LaneChat, sc.ID, "", protocol.EvRouteDecided, map[string]any{
 		"disposition": string(protocol.DispNewRun), "runId": "", "reason": "兜底规则：可执行的新任务", "by": "rule-fallback",
 	})
-	if len(active) >= e.maxConcurrent() {
-		// 超上限 → 排队
-		sc.mu.Lock()
-		sc.queue = append(sc.queue, text)
-		sc.mu.Unlock()
-		return
-	}
+	// 统一由任务调度器执行并发限制，排队的任务也能立即持久化。
 	e.CreateRun(sc.ID, text, "", protocol.LaneTask)
-}
-
-func (e *Engine) maxConcurrent() int {
-	if e.set != nil && e.set.MaxConcurrentRuns > 0 {
-		return e.set.MaxConcurrentRuns
-	}
-	return 2
 }
 
 // isChatty 判断是不是纯闲聊/元对话（不该起 Run）。
@@ -134,8 +148,8 @@ func isChatty(t string) bool {
 // executeChatTool 是对话轨的工具执行：只允许控制类；route_message 落地路由。
 func (e *Engine) executeChatTool(ctx context.Context, sessionID string, call tools.Call) tools.Result {
 	if call.Name == "route_message" {
-		msg, _ := e.handleRouteMessage(sessionID, call.Args)
-		return tools.Result{OK: true, Content: msg}
+		msg, ok := e.handleRouteMessage(sessionID, call.Args)
+		return tools.Result{OK: ok, Content: msg}
 	}
 	switch call.Name {
 	case "run_list", "run_inspect", "pref_set", "watch_add", "watch_remove", "watch_list", "ask_user":

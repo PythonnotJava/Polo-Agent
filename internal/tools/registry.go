@@ -23,9 +23,10 @@ type Spec struct {
 
 // Call 是一次工具调用。
 type Call struct {
-	ID   string         `json:"id"`
-	Name string         `json:"name"`
-	Args map[string]any `json:"args"`
+	SessionID string         `json:"-"` // 由运行时填写，不接受模型指定
+	ID        string         `json:"id"`
+	Name      string         `json:"name"`
+	Args      map[string]any `json:"args"`
 }
 
 // Result 是工具执行结果。Content 一律文本；结构化内容用 JSON 字符串。

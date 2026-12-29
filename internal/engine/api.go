@@ -183,7 +183,7 @@ func (e *Engine) HasActiveRuns(sessionID string) bool {
 	return false
 }
 
-// eventsOfType 返回某类事件（规则兜底判断模型是否已经给过路由决定）。
+// eventsOfType 供测试检查当前会话的事件。
 func (e *Engine) eventsOfType(typ protocol.EventType) []protocol.EventEnvelope {
 	evs := e.bus.Replay(e.SessionID(), 0)
 	out := []protocol.EventEnvelope{}

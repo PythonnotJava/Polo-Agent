@@ -30,7 +30,7 @@ func (e *Engine) handleRouteMessage(sessionID string, args map[string]any) (stri
 		runID = active[len(active)-1].Run.ID
 	}
 
-	e.emit(protocol.LaneChat, "", protocol.EvRouteDecided, map[string]any{
+	e.Emit(protocol.LaneChat, sc.ID, "", protocol.EvRouteDecided, map[string]any{
 		"disposition": disp, "runId": runID, "reason": reason, "by": "chat-model",
 	})
 	e.rememberRoute(sessionID, disp, runID, content)
@@ -52,9 +52,7 @@ func (e *Engine) handleRouteMessage(sessionID string, args map[string]any) (stri
 		rc := e.CreateRun(sessionID, e.goalFor(sc, content), "", protocol.LaneTask)
 		return tools1(fmt.Sprintf("已新建 Run %s", rc.Run.ID)), true
 	case protocol.DispQueue:
-		sc.mu.Lock()
-		sc.queue = append(sc.queue, e.goalFor(sc, content))
-		sc.mu.Unlock()
+		sc.enqueueTask(e.goalFor(sc, content))
 		return tools1("已存入 session 待办（queue）"), true
 	case protocol.DispClarify:
 		e.chatClarify(sc, firstNonEmpty(content, reason))
@@ -100,44 +98,42 @@ func (e *Engine) rememberRoute(sessionID, disp, runID, content string) {
 	sc.mu.Unlock()
 }
 
+func (sc *SessionCtx) enqueueTask(goal string) {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	sc.queue = append(sc.queue, goal)
+}
+
 // ---- 消息入口 ----
 
-// SendMessage 处理一条用户消息（UI 的 message.send / headless 的 --message）。
-// 返回 routeId（事件 seq）。
+// SendMessage 在命令行中同步处理消息，返回已接收的消息数。
 func (e *Engine) SendMessage(sessionID, text string) int64 {
+	e.sendMessage(sessionID, text, false)
+	return 1
+}
+
+// SendMessageAsync 在界面调用返回前完成入队，模型请求交给后台处理。
+func (e *Engine) SendMessageAsync(sessionID, text string) {
+	e.sendMessage(sessionID, text, true)
+}
+
+func (e *Engine) sendMessage(sessionID, text string, async bool) {
 	sc := e.EnsureSession(sessionID)
 	// 第一句话进来时给会话自动起名（标题还是默认值才动手）
 	e.maybeAutoTitle(sessionID, text)
-	sc.mu.Lock()
-	sc.lastUserText = text
-	sc.mu.Unlock()
 	// 落库用户消息（对话流）
 	_ = e.st.AddMessage(store.Message{
 		ID: newID("m"), SessionID: sessionID, Lane: string(protocol.LaneChat),
 		Role: "user", Content: text, MetaJSON: `{"lane":"chat"}`,
 	})
-	e.emit(protocol.LaneChat, "", protocol.EvMessageCompleted, map[string]any{
+	e.Emit(protocol.LaneChat, sc.ID, "", protocol.EvMessageCompleted, map[string]any{
 		"role": "user", "content": text, "lane": "chat",
 	})
-	// 先规则，再对话轨模型
 	if disp, runID, reason, ok := e.ruleRoute(sc, text); ok {
-		e.applyRoute(sc, disp, runID, text, reason, "rule")
-		return 1
+		e.applyRoute(sc, disp, runID, text, reason, async)
+		return
 	}
-	// 交给对话轨模型（它可能调 route_message，也可能直接回答）
-	e.chatLaneWithModel(sc, text)
-	return 1
-}
-
-// chatLaneWithModel 跑对话轨一轮：模型可调 route_message，也可直接答。
-func (e *Engine) chatLaneWithModel(sc *SessionCtx, text string) {
-	// 对话轨一轮：Role=Chat 的内核实例（白名单只有控制类工具）
-	e.chatTurn(sc, text)
-}
-
-// chatTurn 是对话轨的一轮。
-func (e *Engine) chatTurn(sc *SessionCtx, text string) {
-	e.runChatTurnFor(sc, text)
+	e.dispatchChat(sc, text, async)
 }
 
 // RouteOverride 让用户一键改判路由（UI 的 route.override）。
@@ -153,7 +149,7 @@ func (e *Engine) RouteOverride(sessionID, disp, runID, content string) error {
 	if !valid[disp] {
 		return fmt.Errorf("未知 disposition: %s", disp)
 	}
-	e.emit(protocol.LaneChat, "", protocol.EvRouteOverridden, map[string]any{
+	e.Emit(protocol.LaneChat, sc.ID, "", protocol.EvRouteOverridden, map[string]any{
 		"disposition": disp, "runId": runID, "content": content,
 	})
 	switch protocol.Disposition(disp) {
@@ -164,11 +160,9 @@ func (e *Engine) RouteOverride(sessionID, disp, runID, content string) error {
 	case protocol.DispNewRun:
 		e.CreateRun(sessionID, content, "", protocol.LaneTask)
 	case protocol.DispQueue:
-		sc.mu.Lock()
-		sc.queue = append(sc.queue, content)
-		sc.mu.Unlock()
+		sc.enqueueTask(content)
 	case protocol.DispAnswerNow, protocol.DispChat:
-		e.runChatTurnFor(sc, content)
+		e.dispatchChat(sc, content, false)
 	}
 	return nil
 }

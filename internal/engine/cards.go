@@ -96,7 +96,7 @@ func (e *Engine) requestApproval(ctx context.Context, role protocol.Role, runID,
 
 	argsJSON, _ := json.Marshal(args)
 	_ = e.st.AddApproval(store.ApprovalRow{
-		ID: id, SessionID: e.SessionID(), RunID: runID, CallID: callID,
+		ID: id, SessionID: e.sessionForRun(runID), RunID: runID, CallID: callID,
 		Tool: tool, ArgsJSON: string(argsJSON), Status: "pending",
 	})
 
@@ -208,7 +208,7 @@ func (e *Engine) askUser(ctx context.Context, role protocol.Role, runID string, 
 	c.ID = id
 	optsJSON, _ := json.Marshal(c.Options)
 	_ = e.st.AddClarification(store.ClarificationRow{
-		ID: id, SessionID: e.SessionID(), RunID: runID,
+		ID: id, SessionID: e.sessionForRun(runID), RunID: runID,
 		Question: c.Question, Understanding: c.Understanding,
 		OptionsJSON: string(optsJSON), DefaultID: c.Default,
 		Blocking: c.Blocking, Status: "open",
@@ -300,7 +300,7 @@ func (e *Engine) raiseObjection(ctx context.Context, role protocol.Role, runID s
 	o.Unverified = !e.verifyEvidence(o.Evidence)
 	payload, _ := json.Marshal(o)
 	_ = e.st.AddObjection(store.ObjectionRow{
-		ID: id, SessionID: e.SessionID(), RunID: runID,
+		ID: id, SessionID: e.sessionForRun(runID), RunID: runID,
 		Stance: o.Stance, ActionHash: o.ActionHash, Payload: string(payload), Status: "open",
 	})
 	var ch chan string
@@ -418,7 +418,7 @@ func splitPathLine(s string) (path string, line int, hasLine bool) {
 func (e *Engine) recordSelfCheck(runID string, sc agent.SelfCheck) error {
 	payload, _ := json.Marshal(sc)
 	return e.st.AddSelfCheck(store.SelfCheckRow{
-		ID: newID("sc"), SessionID: e.SessionID(), RunID: runID,
+		ID: newID("sc"), SessionID: e.sessionForRun(runID), RunID: runID,
 		Kind: sc.Kind, Payload: string(payload),
 	})
 }
@@ -596,7 +596,7 @@ func (e *Engine) feedChatObservation(obs watch.Observation) {
 		ID: newID("m"), SessionID: sc.ID, Lane: string(protocol.LaneChat),
 		Role: "assistant", Content: text, MetaJSON: `{"card":"observation"}`,
 	})
-	e.emit(protocol.LaneChat, "", protocol.EvMessageCompleted, map[string]any{
+	e.Emit(protocol.LaneChat, sc.ID, "", protocol.EvMessageCompleted, map[string]any{
 		"role": "assistant", "content": text, "card": "observation",
 	})
 }
