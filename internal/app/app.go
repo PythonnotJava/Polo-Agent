@@ -370,6 +370,21 @@ func (a *App) CancelRun(runID string) error { return a.eng.CancelRun(runID) }
 // PauseRun 暂停。
 func (a *App) PauseRun(runID string) error { return a.eng.PauseRun(runID) }
 
+// Recoveries returns resumable requests for the selected session.
+func (a *App) Recoveries(sessionID string) []map[string]string {
+	if a.eng == nil {
+		return nil
+	}
+	return a.eng.Recoveries(sessionID)
+}
+
+func (a *App) ResolveChatRecovery(sessionID, token string, resume bool) error {
+	if a.eng == nil {
+		return fmt.Errorf("工作区已关闭")
+	}
+	return a.eng.ResolveChatRecovery(sessionID, token, resume)
+}
+
 // ResumeRun 继续。
 func (a *App) ResumeRun(runID string) error { return a.eng.ResumeRun(runID) }
 
@@ -391,6 +406,10 @@ func (a *App) ClarificationAnswer(id, optionID, text string) error {
 // ObjectionResolve 裁决反驳卡。
 func (a *App) ObjectionResolve(id, choice string) error {
 	return a.eng.ResolveObjection(id, choice)
+}
+
+func (a *App) ObjectionReply(id, text string) error {
+	return a.eng.ReplyObjection(id, text)
 }
 
 // SkillImport 导入 skill（folder 或 zip）。
@@ -796,7 +815,13 @@ func (a *App) History(sessionID string) (map[string]any, error) {
 	if sessionID == "" {
 		sessionID = a.sessionID
 	}
-	return a.st.ExportSession(sessionID)
+	h, err := a.st.ExportSession(sessionID)
+	if err == nil && a.eng != nil {
+		questions, _ := h["clarifications"].([]store.ClarificationRow)
+		objections, _ := h["objections"].([]store.ObjectionRow)
+		h["pendingCardIds"] = a.eng.PendingCardIDs(questions, objections)
+	}
+	return h, err
 }
 
 // Replay 断线重放。

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"polo-agent/internal/buildinfo"
+	"polo-agent/internal/httpclient"
 )
 
 // Config 是 .agent/.mcp/<server-name>.json。
@@ -500,7 +501,7 @@ func (c *stdioConn) send(ctx context.Context, method string, params any) (*rpcRe
 func (c *stdioConn) initialize(ctx context.Context) error {
 	resp, err := c.send(ctx, "initialize", map[string]any{
 		"protocolVersion": "2024-11-05",
-		"clientInfo":      map[string]any{"name": "polo-agent", "version": buildinfo.Version},
+		"clientInfo":      map[string]any{"name": buildinfo.ClientName, "version": buildinfo.Version},
 		"capabilities":    map[string]any{},
 	})
 	if err != nil {
@@ -589,7 +590,7 @@ func (h *httpConn) post(ctx context.Context, method string, params any, id int) 
 	}
 	hreq.Header.Set("Content-Type", "application/json")
 	hreq.Header.Set("Accept", "application/json, text/event-stream")
-	resp, err := h.client.Do(hreq)
+	resp, err := httpclient.Do(h.client, hreq)
 	if err != nil {
 		return nil, err
 	}
@@ -609,7 +610,7 @@ func (h *httpConn) initialize(ctx context.Context) error {
 	h.nextID++
 	_, err := h.post(ctx, "initialize", map[string]any{
 		"protocolVersion": "2024-11-05",
-		"clientInfo":      map[string]any{"name": "polo-agent", "version": buildinfo.Version},
+		"clientInfo":      map[string]any{"name": buildinfo.ClientName, "version": buildinfo.Version},
 	}, h.nextID)
 	return err
 }

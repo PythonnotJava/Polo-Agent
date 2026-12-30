@@ -19,27 +19,12 @@ type CompactionResult struct {
 func EstimateTokens(ms []Message) int {
 	n := 0
 	for _, m := range ms {
-		n += estTokens(m.Content)
+		n += llm.EstimateTextTokens(m.Content) + llm.EstimateTextTokens(m.RunSnapshot) + m.Continuation.EstimateTokens()
 		for _, tc := range m.ToolCalls {
-			n += estTokens(tc.Name) + estTokens(tc.Args)
+			n += llm.EstimateTextTokens(tc.Name) + llm.EstimateTextTokens(tc.Args)
 		}
 	}
 	return n
-}
-
-func estTokens(s string) int {
-	if s == "" {
-		return 0
-	}
-	ascii, other := 0, 0
-	for _, r := range s {
-		if r < 128 {
-			ascii++
-		} else {
-			other++
-		}
-	}
-	return ascii/4 + other + 1
 }
 
 // ContextWindow 是模型窗口（0 = 不启用压缩）。

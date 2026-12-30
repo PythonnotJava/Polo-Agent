@@ -17,7 +17,7 @@ func (e *Engine) dispatchChat(sc *SessionCtx, text string, async bool) {
 		return
 	}
 	sc.pendingChat = append(sc.pendingChat, text)
-	if sc.chatBusy {
+	if sc.chatBusy || sc.chatCheckpoint != nil {
 		sc.mu.Unlock()
 		return
 	}
@@ -34,6 +34,12 @@ func (e *Engine) dispatchChat(sc *SessionCtx, text string, async bool) {
 func (e *Engine) drainChat(sc *SessionCtx) {
 	for {
 		sc.mu.Lock()
+		if sc.chatCheckpoint != nil && sc.chatCtx.Err() == nil {
+			sc.chatBusy = false
+			sc.mu.Unlock()
+			e.chatRecoveryChanged(sc)
+			return
+		}
 		if len(sc.pendingChat) == 0 || sc.chatCtx.Err() != nil {
 			sc.pendingChat = nil
 			sc.chatBusy = false
@@ -46,12 +52,12 @@ func (e *Engine) drainChat(sc *SessionCtx) {
 		sc.lastUserText = text
 		sc.mu.Unlock()
 
-		e.runChatTurnFor(sc, text)
+		e.runChatTurnFor(sc, text, nil)
 	}
 }
 
 // runChatTurnFor 处理一轮对话。每轮独立记录是否已路由，避免依赖活动会话或历史事件数量。
-func (e *Engine) runChatTurnFor(sc *SessionCtx, text string) {
+func (e *Engine) runChatTurnFor(sc *SessionCtx, text string, checkpoint *chatCheckpoint) {
 	budget := agent.ChatBudget()
 	mc := e.chatModelCard()
 	spec := agent.AgentSpec{
@@ -66,7 +72,6 @@ func (e *Engine) runChatTurnFor(sc *SessionCtx, text string) {
 	}
 	spec.SystemPrompt = agent.BuildChatPrompt(agent.PromptEnv{
 		WorkspaceRoot: e.ws.Root, WorkspaceID: e.ws.ID,
-		RunsSnapshot: e.RunSnapshotText(sc.ID),
 		PrefsSection: e.prefs.PromptSection(),
 		Role:         "chat",
 	})
@@ -79,7 +84,17 @@ func (e *Engine) runChatTurnFor(sc *SessionCtx, text string) {
 	hist := append([]agent.Message{}, sc.chatHist...)
 	historyLen := len(hist)
 	sc.mu.Unlock()
-	hist = append(hist, agent.Message{Role: "user", Content: text})
+	if checkpoint == nil {
+		snapshot := e.RunSnapshotText(sc.ID)
+		if snapshot == "" {
+			snapshot = "当前没有未结束的任务"
+		}
+		hist = append(hist, agent.Message{Role: "user", Content: text, RunSnapshot: snapshot})
+	} else {
+		rt.routed = checkpoint.routed
+		rt.resumedRoute = checkpoint.routed
+		budget = checkpoint.budget
+	}
 	eng.Transcript = hist
 
 	res := eng.Run(sc.chatCtx, &budget, &agent.RunClock{Start: nowUTC()})
@@ -90,10 +105,20 @@ func (e *Engine) runChatTurnFor(sc *SessionCtx, text string) {
 	sc.mu.Lock()
 	// 保留模型响应期间新到达的 watcher 观察。
 	sc.chatHist = append(eng.Transcript, sc.chatHist[historyLen:]...)
+	if res.Outcome == "interrupted" {
+		sc.chatCheckpoint = &chatCheckpoint{
+			token: newID("retry"), text: text, reason: res.Reason, routed: rt.routed, budget: budget,
+		}
+	}
 	sc.mu.Unlock()
 
 	if res.Outcome == "error" {
 		e.Emit(protocol.LaneChat, sc.ID, "", protocol.EvError, map[string]any{"message": res.Reason})
+	}
+	// A failed request has made no routing decision. Falling back here could
+	// create a second task when the original conversation resumes.
+	if res.Outcome == "interrupted" || res.Outcome == "error" || res.Outcome == "cancelled" {
+		return
 	}
 	// 规则兜底（D14）：模型没给路由决定时，用规则决定
 	if !rt.routed {

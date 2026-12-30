@@ -1,0 +1,26 @@
+.rv-recoveries {
+  max-height: 27vh;
+  overflow-y: auto;
+  flex: none;
+  margin: 0 2px 6px;
+  font-size: 13px;
+  color: var(--rv-ink-deep);
+}
+
+.rv-retry, .rv-recovery-card {
+  background: var(--rv-oxidize);
+  border-left: var(--rv-bw-thick) solid var(--rv-warn);
+  padding: 7px 10px;
+  margin-top: 3px;
+}
+
+.rv-recovery-card, .rv-recovery-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.rv-recovery-detail { flex: 1 1 210px; min-width: 0; line-height: 1.55; }
+.rv-recovery-detail > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rv-recovery-detail [role=alert] { color: var(--rv-danger); overflow-wrap: anywhere; }

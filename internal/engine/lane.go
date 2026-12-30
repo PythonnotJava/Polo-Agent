@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"polo-agent/internal/agent"
 	"polo-agent/internal/protocol"
 )
 
@@ -99,6 +100,8 @@ func (e *Engine) runSnapshotLine(rc *RunCtx) string {
 	tag := "运行中"
 	if st == protocol.RunAwaitingUser {
 		tag = "等待用户"
+	} else if st == protocol.RunInterrupted {
+		tag = "连接中断，等待继续"
 	} else if st == protocol.RunPaused {
 		tag = "已暂停"
 	} else if st == protocol.RunQueued {
@@ -221,6 +224,9 @@ func (e *Engine) ruleRoute(sc *SessionCtx, text string) (protocol.Disposition, s
 	if len(active) > 0 && isProgressQuestion(t) {
 		return protocol.DispAnswerNow, active[len(active)-1].Run.ID, "明显的进度问句", true
 	}
+	if len(active) == 0 && isWorkspaceOverview(t, e.ws.Root) {
+		return protocol.DispNewRun, "", "查看当前工作区的本地项目", true
+	}
 	return "", "", "", false
 }
 
@@ -294,6 +300,14 @@ func (e *Engine) steerRun(sc *SessionCtx, runID, text string) {
 		return
 	}
 	rc.mu.Lock()
+	// 用户可能在思考卡片答案时等到了任务结束，不能再投给无人消费的 inbox。
+	switch rc.Run.State {
+	case protocol.RunRunning, protocol.RunAwaitingUser, protocol.RunPaused, protocol.RunQueued:
+	default:
+		rc.mu.Unlock()
+		e.createRunFromMessage(sc, text)
+		return
+	}
 	rc.inbox = append(rc.inbox, inboxItemOf("steer", text))
 	rc.mu.Unlock()
 	e.emit(protocol.LaneTask, runID, protocol.EvRunSteered, map[string]any{
@@ -337,16 +351,24 @@ func (e *Engine) chatClarify(sc *SessionCtx, text string) {
 		return
 	}
 	rc := active[len(active)-1]
-	options := []map[string]string{
-		{"id": "steer", "label": "交给 " + rc.Run.ID, "effect": "作为插话进入该任务"},
-		{"id": "new_run", "label": "另起一件", "effect": "新建一个任务"},
-	}
-	// 用对话轨的提问卡（阻塞对话轨这一轮，不影响 Run）
-	e.Emit(protocol.LaneChat, sc.ID, "", protocol.EvClarificationAsked, map[string]any{
-		"clarificationId": newID("q"), "question": "这句话是给正在跑的任务，还是另起一件？",
-		"understanding": "我不确定你这句是补充给 " + rc.Run.ID + "，还是新任务",
-		"options": options, "default": "steer", "blocking": false, "routeClarify": true,
+	answer, err := e.askUser(sc.chatCtx, protocol.RoleChat, "chat:"+sc.ID, agent.Clarification{
+		Question: "这句话是给正在跑的任务，还是另起一件？",
+		Understanding: "我不确定你这句是补充给 " + rc.Run.ID + "，还是新任务",
+		Options: []agent.ClarifyOption{
+			{ID: "steer", Label: "交给 " + rc.Run.ID, Effect: "作为插话进入该任务"},
+			{ID: "new_run", Label: "另起一件", Effect: "新建一个任务"},
+		},
+		Default: "steer", Blocking: true,
 	})
-	// 默认假设：steer
-	e.steerRun(sc, rc.Run.ID, text)
+	if err != nil {
+		return
+	}
+	switch answer.OptionID {
+	case "steer":
+		e.steerRun(sc, rc.Run.ID, text)
+	case "new_run":
+		e.createRunFromMessage(sc, text)
+	default:
+		e.dispatchChat(sc, "原始指令："+text+"\n用户补充的分派要求："+answer.Text, true)
+	}
 }

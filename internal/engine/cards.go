@@ -201,6 +201,24 @@ func (e *Engine) diffPreview(args map[string]any) string {
 		rel, len(old), head(old, 400), len(newContent), head(newContent, 400))
 }
 
+// PendingCardIDs 只恢复本会话中仍有等待者的卡片，已取消或重启前的记录不可再次提交。
+func (e *Engine) PendingCardIDs(questions []store.ClarificationRow, objections []store.ObjectionRow) map[string]bool {
+	e.pendMu.Lock()
+	defer e.pendMu.Unlock()
+	live := make(map[string]bool)
+	for _, q := range questions {
+		if e.clarifies[q.ID] != nil {
+			live[q.ID] = true
+		}
+	}
+	for _, o := range objections {
+		if e.objections[o.ID] != nil {
+			live[o.ID] = true
+		}
+	}
+	return live
+}
+
 // ---- 反问卡 ----
 
 func (e *Engine) askUser(ctx context.Context, role protocol.Role, runID string, c agent.Clarification) (agent.ClarifyAnswer, error) {
@@ -223,7 +241,7 @@ func (e *Engine) askUser(ctx context.Context, role protocol.Role, runID string, 
 		e.pendMu.Unlock()
 	}
 	// 标记 Run 进入 awaiting_user（只暂停这一个 Run）
-	if rc := e.runCtx(runID); rc != nil {
+	if rc := e.runCtx(runID); rc != nil && c.Blocking {
 		e.setRunWaiting(rc, "clarification", id)
 	}
 	e.emit(protocol.LaneTask, runID, protocol.EvClarificationAsked, map[string]any{
@@ -244,9 +262,6 @@ func (e *Engine) askUser(ctx context.Context, role protocol.Role, runID string, 
 		e.emit(protocol.LaneTask, runID, protocol.EvClarificationDone, map[string]any{
 			"clarificationId": id, "optionId": def, "text": "未阻塞：按默认假设继续",
 		})
-		if rc := e.runCtx(runID); rc != nil {
-			e.clearRunWaiting(rc)
-		}
 		return agent.ClarifyAnswer{OptionID: def}, nil
 	}
 
@@ -277,14 +292,19 @@ func (e *Engine) askUser(ctx context.Context, role protocol.Role, runID string, 
 
 // AnswerClarification 由 UI 命令调用：不重新路由、不重跑 self_check。
 func (e *Engine) AnswerClarification(id, optionID, text string) error {
+	optionID, text = strings.TrimSpace(optionID), strings.TrimSpace(text)
+	if optionID == "" && text == "" {
+		return fmt.Errorf("请选择选项或输入你的回答")
+	}
 	e.pendMu.Lock()
+	defer e.pendMu.Unlock()
 	ch := e.clarifies[id]
-	e.pendMu.Unlock()
 	if ch == nil {
 		return fmt.Errorf("没有待决的提问卡: %s", id)
 	}
 	select {
 	case ch <- agent.ClarifyAnswer{OptionID: optionID, Text: text}:
+		delete(e.clarifies, id)
 		return nil
 	default:
 		return fmt.Errorf("提问卡 %s 已处理", id)
@@ -293,7 +313,7 @@ func (e *Engine) AnswerClarification(id, optionID, text string) error {
 
 // ---- 反驳卡 ----
 
-func (e *Engine) raiseObjection(ctx context.Context, role protocol.Role, runID string, o agent.Objection) (string, error) {
+func (e *Engine) raiseObjection(ctx context.Context, role protocol.Role, runID string, o agent.Objection) (agent.ObjectionDecision, error) {
 	id := newID("ob")
 	o.ID = id
 	// Go 侧校验 evidence 里的 路径:行号 是否真的存在
@@ -303,9 +323,9 @@ func (e *Engine) raiseObjection(ctx context.Context, role protocol.Role, runID s
 		ID: id, SessionID: e.sessionForRun(runID), RunID: runID,
 		Stance: o.Stance, ActionHash: o.ActionHash, Payload: string(payload), Status: "open",
 	})
-	var ch chan string
+	var ch chan agent.ObjectionDecision
 	if o.Stance == "block" {
-		ch = make(chan string, 1)
+		ch = make(chan agent.ObjectionDecision, 1)
 		e.pendMu.Lock()
 		e.objections[id] = ch
 		e.pendMu.Unlock()
@@ -319,7 +339,8 @@ func (e *Engine) raiseObjection(ctx context.Context, role protocol.Role, runID s
 		"question": o.Question, "actionHash": o.ActionHash, "unverified": o.Unverified, "runId": runID,
 	})
 	if o.Stance != "block" {
-		return "warn", nil
+		_ = e.st.ResolveObjection(id, "warn", "")
+		return agent.ObjectionDecision{Choice: "warn"}, nil
 	}
 	e.emit(protocol.LaneTask, runID, protocol.EvPhaseChanged, map[string]any{
 		"runId": runID, "phase": string(protocol.PhaseObjecting),
@@ -333,32 +354,49 @@ func (e *Engine) raiseObjection(ctx context.Context, role protocol.Role, runID s
 
 	select {
 	case choice := <-ch:
-		_ = e.st.ResolveObjection(id, choice)
+		_ = e.st.ResolveObjection(id, choice.Choice, choice.Text)
 		if rc := e.runCtx(runID); rc != nil {
 			e.clearRunWaiting(rc)
 		}
 		e.emit(protocol.LaneTask, runID, protocol.EvObjectionResolved, map[string]any{
-			"objectionId": id, "choice": choice,
+			"objectionId": id, "choice": choice.Choice, "text": choice.Text,
 		})
 		e.emit(protocol.LaneTask, runID, protocol.EvPhaseChanged, map[string]any{
 			"runId": runID, "phase": string(protocol.PhaseActing),
 		})
 		return choice, nil
 	case <-ctx.Done():
-		return "", ctx.Err()
+		_ = e.st.ResolveObjection(id, "cancelled", "")
+		return agent.ObjectionDecision{}, ctx.Err()
 	}
 }
 
 // ResolveObjection 由 UI 命令调用（accept | override）。
 func (e *Engine) ResolveObjection(id, choice string) error {
+	if choice != "accept" && choice != "override" {
+		return fmt.Errorf("未知的反驳卡选项")
+	}
+	return e.submitObjection(id, agent.ObjectionDecision{Choice: choice})
+}
+
+func (e *Engine) ReplyObjection(id, text string) error {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return fmt.Errorf("请输入你的方案")
+	}
+	return e.submitObjection(id, agent.ObjectionDecision{Choice: "custom", Text: text})
+}
+
+func (e *Engine) submitObjection(id string, choice agent.ObjectionDecision) error {
 	e.pendMu.Lock()
+	defer e.pendMu.Unlock()
 	ch := e.objections[id]
-	e.pendMu.Unlock()
 	if ch == nil {
 		return fmt.Errorf("没有待决的异议卡: %s", id)
 	}
 	select {
 	case ch <- choice:
+		delete(e.objections, id)
 		return nil
 	default:
 		return fmt.Errorf("异议卡 %s 已处理", id)

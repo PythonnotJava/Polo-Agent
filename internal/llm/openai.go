@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"polo-agent/internal/httpclient"
 )
 
 // OpenAIProvider 适配 OpenAI 兼容的 Chat Completions（流式 + 工具调用）。
@@ -42,19 +44,25 @@ func (p *OpenAIProvider) url() string {
 }
 
 type oaRequest struct {
-	Model       string      `json:"model"`
-	Messages    []oaMessage `json:"messages"`
-	Tools       []oaTool    `json:"tools,omitempty"`
-	MaxTokens   int         `json:"max_tokens,omitempty"`
-	Temperature float64     `json:"temperature,omitempty"`
-	Stream      bool        `json:"stream"`
+	StreamOptions *oaStreamOptions `json:"stream_options,omitempty"`
+	Model         string           `json:"model"`
+	Messages      []oaMessage      `json:"messages"`
+	Tools         []oaTool         `json:"tools,omitempty"`
+	MaxTokens     int              `json:"max_tokens,omitempty"`
+	Temperature   float64          `json:"temperature,omitempty"`
+	Stream        bool             `json:"stream"`
+}
+
+type oaStreamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
 }
 
 type oaMessage struct {
-	Role       string       `json:"role"`
-	Content    string       `json:"content,omitempty"`
-	ToolCalls  []oaToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string       `json:"tool_call_id,omitempty"`
+	ReasoningContent string       `json:"reasoning_content,omitempty"`
+	Role             string       `json:"role"`
+	Content          string       `json:"content,omitempty"`
+	ToolCalls        []oaToolCall `json:"tool_calls,omitempty"`
+	ToolCallID       string       `json:"tool_call_id,omitempty"`
 }
 
 type oaToolCall struct {
@@ -93,6 +101,10 @@ func (p *OpenAIProvider) build(req Request) oaRequest {
 			out.Messages = append(out.Messages, oaMessage{Role: "tool", Content: m.Content, ToolCallID: m.ToolCallID})
 		case RoleAssistant:
 			om := oaMessage{Role: "assistant", Content: m.Content}
+			if c := m.Continuation; c != nil && len(req.Tools) > 0 && c.endpoint == p.url() &&
+				c.model == out.Model && c.session == req.SessionID && c.run == req.RunID {
+				om.ReasoningContent = c.reasoning
+			}
 			for _, tc := range m.ToolCalls {
 				om.ToolCalls = append(om.ToolCalls, oaToolCall{
 					ID: tc.ID, Type: "function",
@@ -125,7 +137,7 @@ func (p *OpenAIProvider) Complete(ctx context.Context, req Request) (*Response, 
 	if p.APIKey != "" {
 		hreq.Header.Set("Authorization", "Bearer "+p.APIKey)
 	}
-	resp, err := p.client().Do(hreq)
+	resp, err := httpclient.Do(p.client(), hreq)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ErrContextCanceled
@@ -133,35 +145,32 @@ func (p *OpenAIProvider) Complete(ctx context.Context, req Request) (*Response, 
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
+	raw, readErr := io.ReadAll(resp.Body)
+	if readErr != nil && resp.StatusCode == http.StatusOK {
+		return nil, fmt.Errorf("llm: 读取响应失败: %w", readErr)
+	}
 	if resp.StatusCode != 200 {
-		if IsMaxTokensRejected(fmt.Errorf("%s", string(raw))) {
+		if (resp.StatusCode == 400 || resp.StatusCode == 422) && IsMaxTokensRejected(fmt.Errorf("%s", string(raw))) {
 			return nil, &ErrMaxTokensRejected{Limit: body.MaxTokens, Msg: string(raw)}
 		}
-		return nil, &HTTPError{Status: resp.StatusCode, Body: string(raw)}
+		return nil, &HTTPError{Status: resp.StatusCode, Body: string(raw), RetryAfter: resp.Header.Get("Retry-After")}
 	}
 	var parsed struct {
 		Choices []struct {
-			Message struct {
-				Content   string       `json:"content"`
-				ToolCalls []oaToolCall `json:"tool_calls"`
-			} `json:"message"`
-			FinishReason string `json:"finish_reason"`
+			Message      oaMessage `json:"message"`
+			FinishReason string    `json:"finish_reason"`
 		} `json:"choices"`
-		Usage struct {
-			PromptTokens     int `json:"prompt_tokens"`
-			CompletionTokens int `json:"completion_tokens"`
-			TotalTokens      int `json:"total_tokens"`
-		} `json:"usage"`
+		Usage oaUsage `json:"usage"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return nil, fmt.Errorf("llm.openai: 解析响应失败: %w", err)
 	}
 	out := &Response{}
-	out.Usage = Usage{PromptTokens: parsed.Usage.PromptTokens, CompletionTokens: parsed.Usage.CompletionTokens, TotalTokens: parsed.Usage.TotalTokens}
+	out.Usage = parsed.Usage.usage()
 	if len(parsed.Choices) > 0 {
 		c := parsed.Choices[0]
 		out.Content = c.Message.Content
+		out.Continuation = p.continuation(req, body.Model, c.Message.ReasoningContent)
 		out.FinishReason = c.FinishReason
 		for _, tc := range c.Message.ToolCalls {
 			out.ToolCalls = append(out.ToolCalls, ToolCall{ID: tc.ID, Name: tc.Function.Name, Args: json.RawMessage(tc.Function.Arguments)})
@@ -174,6 +183,9 @@ func (p *OpenAIProvider) Complete(ctx context.Context, req Request) (*Response, 
 func (p *OpenAIProvider) Stream(ctx context.Context, req Request) (<-chan StreamChunk, error) {
 	body := p.build(req)
 	body.Stream = true
+	if p.isDeepSeek(body.Model) {
+		body.StreamOptions = &oaStreamOptions{IncludeUsage: true}
+	}
 	b, _ := json.Marshal(body)
 	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.url(), bytes.NewReader(b))
 	if err != nil {
@@ -184,7 +196,7 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req Request) (<-chan Stream
 	if p.APIKey != "" {
 		hreq.Header.Set("Authorization", "Bearer "+p.APIKey)
 	}
-	resp, err := p.client().Do(hreq)
+	resp, err := httpclient.Do(p.client(), hreq)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ErrContextCanceled
@@ -194,14 +206,14 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req Request) (<-chan Stream
 	if resp.StatusCode != 200 {
 		raw, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		return nil, &HTTPError{Status: resp.StatusCode, Body: string(raw)}
+		return nil, &HTTPError{Status: resp.StatusCode, Body: string(raw), RetryAfter: resp.Header.Get("Retry-After")}
 	}
 	ch := make(chan StreamChunk, 64)
 	go func() {
 		defer close(ch)
 		defer resp.Body.Close()
 		acc := &Response{}
-		var textBuf strings.Builder
+		var textBuf, reasoningBuf strings.Builder
 		type tcAcc struct {
 			id, name string
 			args     strings.Builder
@@ -238,17 +250,13 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req Request) (<-chan Stream
 					} `json:"delta"`
 					FinishReason string `json:"finish_reason"`
 				} `json:"choices"`
-				Usage *struct {
-					PromptTokens     int `json:"prompt_tokens"`
-					CompletionTokens int `json:"completion_tokens"`
-					TotalTokens      int `json:"total_tokens"`
-				} `json:"usage"`
+				Usage *oaUsage `json:"usage"`
 			}
 			if err := json.Unmarshal([]byte(payload), &ev); err != nil {
 				continue
 			}
 			if ev.Usage != nil {
-				acc.Usage = Usage{PromptTokens: ev.Usage.PromptTokens, CompletionTokens: ev.Usage.CompletionTokens, TotalTokens: ev.Usage.TotalTokens}
+				acc.Usage = ev.Usage.usage()
 			}
 			for _, c := range ev.Choices {
 				if c.Delta.Content != "" {
@@ -260,6 +268,7 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req Request) (<-chan Stream
 					}
 				}
 				if c.Delta.ReasoningContent != "" {
+					reasoningBuf.WriteString(c.Delta.ReasoningContent)
 					select {
 					case ch <- StreamChunk{DeltaThink: c.Delta.ReasoningContent}:
 					case <-ctx.Done():
@@ -289,6 +298,7 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req Request) (<-chan Stream
 			}
 		}
 		acc.Content = textBuf.String()
+		acc.Continuation = p.continuation(req, body.Model, reasoningBuf.String())
 		for i := 0; i <= maxIdx; i++ {
 			a := tcs[i]
 			if a == nil {

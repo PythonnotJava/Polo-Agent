@@ -41,6 +41,7 @@ func (e *Engine) registerBuiltinTools() {
 	e.reg.Register(&mcpActivateTool{e: e})
 	e.reg.Register(&spawnSubagentsTool{})
 	e.reg.Register(&runParallelTool{})
+	e.reg.Register(&runParallelTool{legacy: true})
 }
 
 // ---- 控制类工具的 Spec 与占位 Execute ----

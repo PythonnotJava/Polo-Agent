@@ -102,28 +102,21 @@ func (b *Bus) Publish(ev protocol.EventEnvelope) protocol.EventEnvelope {
 	// 复制一份 payload，避免调用方复用缓冲区。
 	ev.Payload = json.RawMessage(payload)
 
-	subs := make([]chan protocol.EventEnvelope, 0, len(b.subs[ev.SessionID]))
+	// 并发调用时也要按 seq 到达，避免前端将迟到的结果当作重放丢弃。
+	// 发送均为非阻塞操作，持锁直到所有订阅者都收到这一序号。
 	for ch := range b.subs[ev.SessionID] {
-		subs = append(subs, ch)
-	}
-	alls := make([]chan protocol.EventEnvelope, 0, len(b.all))
-	for ch := range b.all {
-		alls = append(alls, ch)
-	}
-	b.mu.Unlock()
-
-	for _, ch := range subs {
 		select {
 		case ch <- ev:
 		default: // 订阅者太慢，丢实时流（可经 Replay 补齐）
 		}
 	}
-	for _, ch := range alls {
+	for ch := range b.all {
 		select {
 		case ch <- ev:
 		default:
 		}
 	}
+	b.mu.Unlock()
 	return ev
 }
 

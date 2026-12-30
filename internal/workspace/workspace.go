@@ -159,6 +159,15 @@ func (w *Workspace) LockPath() string   { return filepath.Join(w.AgentDir, FileL
 // Resolve 把相对路径解析成工作区内的绝对路径，并做沙箱校验。
 // 规则：相对路径以工作区根为基准；拒绝 `..` 逃逸、绝对路径逃逸、符号链接逃逸。
 func (w *Workspace) Resolve(rel string) (string, error) {
+	return w.resolve(rel, false)
+}
+
+// CanonicalPath 仅用于调度时识别同一路径的多个写法。实际读写仍通过 Resolve 重新校验。
+func (w *Workspace) CanonicalPath(rel string) (string, error) {
+	return w.resolve(rel, true)
+}
+
+func (w *Workspace) resolve(rel string, canonical bool) (string, error) {
 	if rel == "" {
 		return "", &PathError{Rel: rel, Reason: "路径为空"}
 	}
@@ -167,13 +176,13 @@ func (w *Workspace) Resolve(rel string) (string, error) {
 		if !w.within(w.Root, rel) {
 			return "", &PathError{Rel: rel, Reason: "绝对路径越出工作区"}
 		}
-		return w.checkSymlink(rel)
+		return w.checkSymlink(rel, canonical)
 	}
 	joined := filepath.Clean(filepath.Join(w.Root, filepath.FromSlash(rel)))
 	if !w.within(w.Root, joined) {
 		return "", &PathError{Rel: rel, Reason: "路径逃逸（..）"}
 	}
-	return w.checkSymlink(joined)
+	return w.checkSymlink(joined, canonical)
 }
 
 // within 判断 target 是否在 root 之内（含 root 本身）。
@@ -192,7 +201,7 @@ func (w *Workspace) within(root, target string) bool {
 }
 
 // checkSymlink 解析已存在部分的符号链接，确认最终仍在工作区内。
-func (w *Workspace) checkSymlink(abs string) (string, error) {
+func (w *Workspace) checkSymlink(abs string, canonical bool) (string, error) {
 	// 找到最深的已存在祖先，对它做 EvalSymlinks。
 	probe := abs
 	for {
@@ -226,6 +235,9 @@ func (w *Workspace) checkSymlink(abs string) (string, error) {
 		} else {
 			return "", &PathError{Rel: abs, Reason: "符号链接逃出工作区"}
 		}
+	}
+	if canonical {
+		return realFull, nil
 	}
 	return abs, nil
 }

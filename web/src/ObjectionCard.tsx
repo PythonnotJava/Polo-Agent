@@ -1,15 +1,19 @@
+import { CardReply, useCardReply } from './CardReply';
 import type { ObjectionCard as Card } from './protocol';
 
 // 反驳卡片：证据 + 后果 + 替代方案 + 用户裁决
 export function ObjectionCard({
   card,
   choice,
+  replyText,
   onResolve,
 }: {
   card: Card;
-  choice?: 'accept' | 'override';
-  onResolve: (choice: 'accept' | 'override') => void;
+  choice?: 'accept' | 'override' | 'custom';
+  replyText?: string;
+  onResolve: (choice: string, text: string) => Promise<void>;
 }) {
+  const { pending, submit, error } = useCardReply(onResolve);
   const resolved = choice !== undefined;
   return (
     <div className={'rv-card rv-corner-frame ' + (card.stance === 'block' ? 'rv-card-danger' : 'rv-card-warn')}>
@@ -42,17 +46,20 @@ export function ObjectionCard({
       <div style={{ marginTop: 8, fontSize: 14 }}>{card.question}</div>
       {!resolved && (
         <div className="rv-row" style={{ marginTop: 8 }}>
-          <button className="rv-btn rv-btn-ok" onClick={() => onResolve('accept')}>
+          <button className="rv-btn rv-btn-ok" disabled={pending} onClick={() => submit('accept')}>
             按建议改
           </button>
-          <button className="rv-btn rv-btn-danger" onClick={() => onResolve('override')}>
+          <button className="rv-btn rv-btn-danger" disabled={pending} onClick={() => submit('override')}>
             仍然我的
           </button>
         </div>
       )}
+      {!resolved && (
+        <CardReply label="也可以直接写下你的方案" action="提交方案" pending={pending} error={error} submit={(text) => submit('custom', text)} />
+      )}
       {resolved && (
         <div className="rv-small" style={{ marginTop: 8 }}>
-          {choice === 'accept' ? '已选择：按建议改。' : '已选择：仍然我的（将按你的方案执行，并保留意见）。'}
+          {choice === 'custom' ? <span className="rv-msg-body">你的方案 · {replyText}</span> : choice === 'accept' ? '已选择：按建议改。' : '已选择：仍然我的（将按你的方案执行，并保留意见）。'}
         </div>
       )}
     </div>

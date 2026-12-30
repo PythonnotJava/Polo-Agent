@@ -29,7 +29,7 @@ export type FeedItem =
   | { kind: 'msg'; id: string; role: 'user' | 'assistant'; content: string; lane?: string; runId?: string; tag?: string }
   | { kind: 'selfcheck'; id: string; sc: SelfCheck; runId?: string }
   | { kind: 'clarification'; id: string; card: ClarificationCard; answer?: string }
-  | { kind: 'objection'; id: string; card: ObjectionCard; choice?: 'accept' | 'override' }
+  | { kind: 'objection'; id: string; card: ObjectionCard; choice?: 'accept' | 'override' | 'custom'; replyText?: string }
   | { kind: 'approval'; id: string; req: ApprovalRequest; decision?: string }
   | { kind: 'observation'; id: string; obs: ObservationCard }
   | { kind: 'route'; id: string; disposition: string; runId?: string; reason?: string; by?: string }
@@ -56,6 +56,7 @@ interface State {
   prefs: any;
   settings: any;
   lastSeq: number;
+  promptCache: { hit: number; miss: number };
   drawerRunId: string | null;
   rightCollapsed: boolean;
   busy: boolean;
@@ -88,7 +89,7 @@ interface State {
   pushFeed: (item: FeedItem) => void;
   applyEvent: (ev: EventEnvelope) => void;
   answerClarificationLocal: (id: string, answer: string) => void;
-  resolveObjectionLocal: (id: string, choice: 'accept' | 'override') => void;
+  resolveObjectionLocal: (id: string, choice: 'accept' | 'override' | 'custom', replyText?: string) => void;
   resolveApprovalLocal: (id: string, decision: string) => void;
   reset: () => void;
   /** 只清「会话级」的界面状态（换会话用；watchers / observations 是工作区级的，不能清） */
@@ -118,6 +119,7 @@ export const useStore = create<State>((set, get) => ({
   prefs: null,
   settings: null,
   lastSeq: 0,
+  promptCache: { hit: 0, miss: 0 },
   drawerRunId: null,
   rightCollapsed: false,
   busy: false,
@@ -138,7 +140,7 @@ export const useStore = create<State>((set, get) => ({
       }
       return { recentWorkspaces: list };
     }),
-  setSession: (id) => set({ sessionId: id }),
+  setSession: (id) => set((s) => ({ sessionId: id, promptCache: id === s.sessionId ? s.promptCache : { hit: 0, miss: 0 } })),
   setSessions: (list) => set({ sessions: list }),
   // 新会话冒出来 / 标题变了（自动起名、手改）都在这里落到列表上，不用整表重拉
   upsertSession: (id, title) =>
@@ -189,9 +191,9 @@ export const useStore = create<State>((set, get) => ({
       ),
     })),
 
-  resolveObjectionLocal: (id, choice) =>
+  resolveObjectionLocal: (id, choice, replyText) =>
     set((s) => ({
-      feed: s.feed.map((f) => (f.kind === 'objection' && f.id === id ? { ...f, choice } : f)),
+      feed: s.feed.map((f) => (f.kind === 'objection' && f.id === id ? { ...f, choice, replyText } : f)),
     })),
 
   resolveApprovalLocal: (id, decision) =>
@@ -208,6 +210,7 @@ export const useStore = create<State>((set, get) => ({
       activatedMCP: [],
       lastSelfCheck: null,
       lastSeq: 0,
+      promptCache: { hit: 0, miss: 0 },
       // watchers / observations 是工作区级的：换工作区必须一起清，否则旧工作区的观察会留在界面上
       watchers: [],
       observations: [],
@@ -222,6 +225,7 @@ export const useStore = create<State>((set, get) => ({
       activatedMCP: [],
       lastSelfCheck: null,
       lastSeq: 0,
+      promptCache: { hit: 0, miss: 0 },
       thinking: false,
       thinkingMs: 0,
       drawerRunId: null,
@@ -248,13 +252,32 @@ export const useStore = create<State>((set, get) => ({
         feed.push({ kind: 'msg', id: String(m.id), role: 'assistant', content, lane: m.lane });
       }
     }
+    // 切回会话后，仍阻塞任务的卡片需要能继续回答。
+    const pending = h?.pendingCardIds ?? {};
+    for (const q of h?.clarifications ?? []) {
+      if (!pending[q.ID]) continue;
+      try {
+        feed.push({ kind: 'clarification', id: q.ID, card: {
+          clarificationId: q.ID, runId: q.RunID, question: q.Question, understanding: q.Understanding,
+          options: JSON.parse(q.OptionsJSON), default: q.DefaultID, blocking: true,
+        } });
+      } catch { /* 跳过无法解码的历史记录 */ }
+    }
+    for (const o of h?.objections ?? []) {
+      if (!pending[o.ID]) continue;
+      try {
+        feed.push({ kind: 'objection', id: o.ID, card: {
+          ...JSON.parse(o.Payload), objectionId: o.ID, runId: o.RunID,
+        } });
+      } catch { /* 跳过无法解码的历史记录 */ }
+    }
     const runs: Record<string, RunInfo> = {};
     for (const r of Array.isArray(h?.runs) ? h.runs : []) {
       const id = r?.ID ?? r?.id ?? r?.runId ?? '';
       if (!id) continue;
       runs[id] = { runId: id, goal: r?.Goal ?? r?.goal ?? '', state: (r?.State ?? r?.state ?? 'queued') as any };
     }
-    set({ feed, runs, subAgents: {}, loadedSkills: [], activatedMCP: [], lastSelfCheck: null, lastSeq: 0 });
+    set({ feed, runs, subAgents: {}, loadedSkills: [], activatedMCP: [], lastSelfCheck: null, lastSeq: 0, promptCache: { hit: 0, miss: 0 } });
   },
 
   applyEvent: (ev) => {
@@ -340,6 +363,19 @@ export const useStore = create<State>((set, get) => ({
         }));
         break;
       }
+      case 'budget.updated': {
+        // Count each provider response once. Compactions and budget notices
+        // contain no per-call usage and should not change cache statistics.
+        const hit = p.usage?.cacheHitTokens ?? 0;
+        const miss = p.usage?.cacheMissTokens ?? 0;
+        if (hit + miss > 0) {
+          set((st) => ({ promptCache: {
+            hit: st.promptCache.hit + hit,
+            miss: st.promptCache.miss + miss,
+          } }));
+        }
+        break;
+      }
       case 'run.state': {
         set((st) => ({
           runs: {
@@ -361,17 +397,37 @@ export const useStore = create<State>((set, get) => ({
         });
         break;
       }
-      case 'tool.call': {
+      case 'tool.call':
+      case 'tool.result': {
         if (p.tool === 'skill_read' && p.skill) {
           const cur = get().loadedSkills;
           if (!cur.includes(p.skill)) set({ loadedSkills: [...cur, p.skill] });
         }
+        const id = ev.runId;
+        if (!id || !p.name || !get().runs[id]) break;
+        const run = get().runs[id];
+        const progress = run.toolProgress ?? { active: 0, completed: 0, failed: 0 };
+        const result = ev.type === 'tool.result';
+        const toolProgress = {
+          active: Math.max(0, progress.active + (result ? -1 : 1)),
+          completed: progress.completed + Number(result),
+          failed: progress.failed + Number(result && !p.ok),
+          latest: p.name + (result ? (p.ok ? ' 已完成' : ' 失败') : ' 开始执行'),
+        };
+        set({ runs: { ...get().runs, [id]: { ...run, toolProgress } } });
+        break;
+      }
+      case 'clarification.answered': {
+        const item = get().feed.find((f) => f.kind === 'clarification' && f.card.blocking && f.card.clarificationId === p.clarificationId);
+        if (item) get().answerClarificationLocal(item.id, p.optionId || p.text);
+        break;
+      }
+      case 'objection.resolved': {
+        const item = get().feed.find((f) => f.kind === 'objection' && f.card.objectionId === p.objectionId);
+        if (item) get().resolveObjectionLocal(item.id, p.choice, p.text);
         break;
       }
       case 'clarification.requested': {
-        if (p.routeClarify) {
-          // 对话轨的路由澄清：也展示成一张卡
-        }
         set({
           feed: [
             ...get().feed,

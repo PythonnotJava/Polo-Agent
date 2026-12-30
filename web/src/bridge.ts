@@ -4,6 +4,8 @@ import type { EventEnvelope, RunInfo, WorkspaceInfo, WatcherConfig } from './pro
 
 type AnyFn = (...args: any[]) => Promise<any>;
 
+export type Recovery = { runId: string; token?: string; goal: string; reason: string };
+
 interface GoBridge {
   OpenWorkspace?(dir: string): Promise<WorkspaceInfo>;
   SendMessage?(sessionId: string, text: string): Promise<void>;
@@ -15,9 +17,12 @@ interface GoBridge {
   CancelRun?(runId: string): Promise<void>;
   PauseRun?(runId: string): Promise<void>;
   ResumeRun?(runId: string): Promise<void>;
+  Recoveries?(sessionId: string): Promise<Recovery[]>;
+  ResolveChatRecovery?(sessionId: string, token: string, resume: boolean): Promise<void>;
   RouteOverride?(sessionId: string, disp: string, runId: string, content: string): Promise<void>;
   ApprovalRespond?(id: string, decision: string): Promise<void>;
   ClarificationAnswer?(id: string, optionId: string, text: string): Promise<void>;
+  ObjectionReply?(id: string, text: string): Promise<void>;
   ObjectionResolve?(id: string, choice: string): Promise<void>;
   WatchSave?(json: string): Promise<void>;
   WatchRemove?(id: string): Promise<void>;
@@ -94,11 +99,15 @@ export const api = {
   cancelRun: (runId: string) => call('CancelRun', runId),
   pauseRun: (runId: string) => call('PauseRun', runId),
   resumeRun: (runId: string) => call('ResumeRun', runId),
+  recoveries: (sessionId: string) => call('Recoveries', sessionId) as Promise<Recovery[]>,
+  resolveChatRecovery: (sessionId: string, token: string, resume: boolean) =>
+    call('ResolveChatRecovery', sessionId, token, resume),
   routeOverride: (sessionId: string, disp: string, runId: string, content: string) =>
     call('RouteOverride', sessionId, disp, runId, content),
   approvalRespond: (id: string, decision: string) => call('ApprovalRespond', id, decision),
   clarificationAnswer: (id: string, optionId: string, text: string) =>
     call('ClarificationAnswer', id, optionId, text),
+  objectionReply: (id: string, text: string) => call('ObjectionReply', id, text),
   objectionResolve: (id: string, choice: string) => call('ObjectionResolve', id, choice),
   watchSave: (json: string) => call('WatchSave', json),
   watchRemove: (id: string) => call('WatchRemove', id),

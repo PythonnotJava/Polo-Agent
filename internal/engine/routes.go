@@ -175,6 +175,7 @@ func (e *Engine) CancelRun(runID string) error {
 	}
 	rc.mu.Lock()
 	cancel := rc.cancel
+	rc.resumeEngine = nil
 	rc.interjected = false
 	rc.mu.Unlock()
 	if cancel != nil {
@@ -209,14 +210,19 @@ func (e *Engine) ResumeRun(runID string) error {
 	}
 	rc.mu.Lock()
 	st := rc.Run.State
-	rc.Run.Budget = agent.DefaultBudget()
-	rc.mu.Unlock()
 	if st != protocol.RunPaused && st != protocol.RunInterrupted && st != protocol.RunQueued {
+		rc.mu.Unlock()
 		return fmt.Errorf("Run %s 当前状态 %s 不能继续", runID, st)
 	}
-	rc.mu.Lock()
+	if st == protocol.RunPaused {
+		rc.Run.Budget = agent.DefaultBudget()
+	}
+	rc.Run.Error = ""
 	rc.Run.State = protocol.RunQueued
 	rc.mu.Unlock()
+	// Clear the persisted checkpoint before a new model or tool can run.
+	e.persistRun(rc)
+	e.emitRunState(rc)
 	if sc := e.sessionOf(rc.Run.SessionID); sc != nil {
 		e.scheduleNext(sc)
 	} else {

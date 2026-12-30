@@ -49,6 +49,12 @@ export function RunStrip({ runs, onOpen, onCancel }: { runs: Record<string, any>
           <span>{r.runId.split('-')[0]}</span>
           <span className="rv-truncate" style={{ maxWidth: 200 }}>{r.goal}</span>
           <span className="rv-dim">{stateLabel(r.state)}</span>
+          {r.toolProgress && (
+            <span className="rv-dim" title={r.toolProgress.latest} aria-live="polite">
+              工具 {r.toolProgress.active} 执行中 · {r.toolProgress.completed} 已结束
+              {r.toolProgress.failed > 0 && ' · ' + r.toolProgress.failed + ' 失败'}
+            </span>
+          )}
           <button
             className="rv-btn"
             style={{ padding: '0 4px', fontSize: 10 }}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -57,13 +58,10 @@ func newRT(e *Engine) *runtimeImpl {
 	return &runtimeImpl{e: e, role: protocol.RoleMain, runID: "test-run"}
 }
 
-// 并发度 = CPU 核数 * 2，且至少有 2、有上限。
 func TestParallelWorkers(t *testing.T) {
-	w := parallelWorkers()
-	if w < 2 || w > parallelMaxWorkersCap {
-		t.Fatalf("parallelWorkers() = %d，应在 [2,%d]", w, parallelMaxWorkersCap)
+	if got, want := parallelWorkers(), 2*runtime.NumCPU(); got != want {
+		t.Fatalf("parallelWorkers() = %d, want %d", got, want)
 	}
-	t.Logf("parallelWorkers() = %d", w)
 }
 
 // 核心：多个子任务真的并行跑，而且结果按 jobs 顺序回来。
@@ -182,59 +180,38 @@ func TestRunParallelAllowsWriteAndDelete(t *testing.T) {
 	}
 }
 
-// 同一路径撞了 → 整批拒绝，并指出是哪两个 job。
-func TestRunParallelPathConflictRejected(t *testing.T) {
-	e, _ := newTestEngine(t, map[string]string{"a.md": "x\n"})
-	rt := newRT(e)
-
-	cases := []struct {
-		name string
-		jobs []any
-	}{
-		{"读+写同一路径", []any{
+// 同一路径的两次读之间插入一次写，绝对路径与相对路径必须共享依赖。
+func TestRunParallelPathConflictOrdered(t *testing.T) {
+	e, dir := newTestEngine(t, map[string]string{"a.md": "BEFORE\n"})
+	out, oc := newRT(e).RunParallel(context.Background(), "test-run", "c", map[string]any{
+		"jobs": []any{
 			map[string]any{"tool": "fs_read", "args": map[string]any{"path": "a.md"}},
-			map[string]any{"tool": "fs_write", "args": map[string]any{"path": "a.md", "content": "y"}},
-		}},
-		{"写+写同一路径", []any{
-			map[string]any{"tool": "fs_write", "args": map[string]any{"path": "n.md", "content": "1"}},
-			map[string]any{"tool": "fs_write", "args": map[string]any{"path": "n.md", "content": "2"}},
-		}},
-		{"删+读同一路径", []any{
+			map[string]any{"tool": "fs_write", "args": map[string]any{"path": "./a.md", "content": "AFTER"}},
+			map[string]any{"tool": "fs_read", "args": map[string]any{"path": filepath.Join(dir, "a.md")}},
+			map[string]any{"tool": "fs_read", "args": map[string]any{"path": "a.md"}},
 			map[string]any{"tool": "fs_delete", "args": map[string]any{"path": "a.md"}},
 			map[string]any{"tool": "fs_read", "args": map[string]any{"path": "a.md"}},
-		}},
-		{"路径写法不同但同一个文件", []any{
-			map[string]any{"tool": "fs_read", "args": map[string]any{"path": "a.md"}},
-			map[string]any{"tool": "fs_write", "args": map[string]any{"path": "./a.md", "content": "y"}},
-		}},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			out, oc := rt.RunParallel(context.Background(), "test-run", "c", map[string]any{"jobs": c.jobs})
-			if oc != "continue" {
-				t.Fatalf("outcome = %q", oc)
-			}
-			if !strings.Contains(out, "冲突") {
-				t.Fatalf("应报冲突:\n%s", out)
-			}
-		})
+		},
+	})
+	if oc != "continue" || !strings.Contains(out, "5/6 成功") || strings.Count(out, "BEFORE") != 1 ||
+		strings.Count(out, "AFTER") != 2 || !strings.Contains(out, "[5] fs_read FAILED") {
+		t.Fatalf("读写顺序错误: %s, %s", oc, out)
 	}
 }
 
-// shell 能和「读」同批，但不能和「写」同批（命令字符串看不出会碰哪个文件）。
-func TestRunParallelShellWithWriteRejected(t *testing.T) {
+func TestRunParallelShellWithWrite(t *testing.T) {
 	e, _ := newTestEngine(t, map[string]string{"a.md": "x\n"})
 	rt := newRT(e)
 
-	// shell + write → 拒
+	// shell 与写工具按提交顺序依次执行。
 	out, _ := rt.RunParallel(context.Background(), "test-run", "c", map[string]any{
 		"jobs": []any{
 			map[string]any{"tool": "shell_exec", "args": map[string]any{"command": "echo hi"}},
 			map[string]any{"tool": "fs_write", "args": map[string]any{"path": "n.md", "content": "1"}},
 		},
 	})
-	if !strings.Contains(out, "既有 shell 又有") {
-		t.Fatalf("shell + 写 应被拒:\n%s", out)
+	if !strings.Contains(out, "2/2 成功") {
+		t.Fatalf("shell + 写 应能依次完成:\n%s", out)
 	}
 
 	// shell + read → 允许
@@ -249,8 +226,8 @@ func TestRunParallelShellWithWriteRejected(t *testing.T) {
 	}
 }
 
-// shell 是工作区级互斥：一个批次最多 1 条。
-func TestRunParallelMaxOneShell(t *testing.T) {
+// shell 是工作区级互斥，同批命令依次运行。
+func TestRunParallelSequentialShell(t *testing.T) {
 	e, _ := newTestEngine(t, map[string]string{"a.md": "x\n"})
 	rt := newRT(e)
 	if r := rt.parallelWhyNot("shell_exec"); r != "" {
@@ -262,8 +239,8 @@ func TestRunParallelMaxOneShell(t *testing.T) {
 			map[string]any{"tool": "shell_exec", "args": map[string]any{"command": "echo 2"}},
 		},
 	})
-	if !strings.Contains(out, "最多放 1 条") {
-		t.Fatalf("两条 shell 应被拒:\n%s", out)
+	if !strings.Contains(out, "2/2 成功") {
+		t.Fatalf("两条 shell 应能完成:\n%s", out)
 	}
 }
 
@@ -370,7 +347,7 @@ func TestRunParallelTruncation(t *testing.T) {
 	}
 }
 
-// 通过 agent 内核走一遍：模型能真的调 run_parallel（端到端）。
+// 通过 agent 内核调用 parallel，并检查兼容工具的定义。
 func TestRunParallelViaAgentEngine(t *testing.T) {
 	e, _ := newTestEngine(t, map[string]string{
 		"a.md": "AAA\n", "b.md": "BBB\n",
@@ -381,7 +358,7 @@ func TestRunParallelViaAgentEngine(t *testing.T) {
 		"kind": "solve", "skills": []any{}, "candidates": []any{map[string]any{"name": "x", "verdict": "rejected", "why": "不用"}},
 		"next": "proceed",
 	}))
-	fake.Push(llm.Tool("run_parallel", map[string]any{
+	fake.Push(llm.Tool("parallel", map[string]any{
 		"jobs": []any{
 			map[string]any{"tool": "fs_read", "args": map[string]any{"path": "a.md"}},
 			map[string]any{"tool": "fs_read", "args": map[string]any{"path": "b.md"}},
@@ -394,21 +371,7 @@ func TestRunParallelViaAgentEngine(t *testing.T) {
 	if rc == nil {
 		t.Fatal("CreateRun 返回 nil")
 	}
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		rc.mu.Lock()
-		st := rc.Run.State
-		rc.mu.Unlock()
-		if st == protocol.RunDone || st == protocol.RunError || st == protocol.RunCancelled {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	rc.mu.Lock()
-	finalState := rc.Run.State
-	transcript := append([]any{}, nil...)
-	_ = transcript
-	rc.mu.Unlock()
+	finalState := waitRunTerminal(t, rc, 15*time.Second)
 	if finalState != protocol.RunDone {
 		t.Fatalf("最终状态 = %v, want done", finalState)
 	}
@@ -423,28 +386,150 @@ func TestRunParallelViaAgentEngine(t *testing.T) {
 		joined += m.Content + "\n"
 	}
 	if !strings.Contains(joined, "2/2 成功") {
-		t.Fatalf("模型没收到 run_parallel 的结果:\n%s", joined[:600])
+		t.Fatalf("模型没收到 parallel 的结果:\n%s", joined)
 	}
 	if !strings.Contains(joined, "AAA") || !strings.Contains(joined, "BBB") {
-		t.Fatalf("run_parallel 的结果里缺文件内容:\n%s", joined[:600])
+		t.Fatalf("parallel 的结果里缺文件内容:\n%s", joined)
 	}
 	// 确认 run_parallel 的定义被发给了模型
 	reqs := fake.AllRequests()
 	if len(reqs) == 0 {
 		t.Fatal("provider 没收到任何请求")
 	}
-	hasDef := false
+	defs := make(map[string]bool)
 	for _, d := range reqs[0].Tools {
-		if d.Name == "run_parallel" {
-			hasDef = true
-		}
+		defs[d.Name] = true
 	}
-	if !hasDef {
-		t.Fatalf("模型没看到 run_parallel 的工具定义")
+	if !defs["parallel"] || !defs["run_parallel"] {
+		t.Fatal("模型必须同时看到 parallel 和兼容名称 run_parallel")
 	}
 	b, _ := json.Marshal(reqs[0].Tools)
 	if !strings.Contains(string(b), "并行") {
 		t.Fatalf("run_parallel 的 description 不对:\n%s", string(b)[:300])
+	}
+}
+
+// 以手动审批阻塞第一项。无关读应先回传，写入同一文件的读应等待审批与执行，
+// 下一轮模型仍收到按提交顺序排列的完整工具消息。
+func TestParallelNativeEvents(t *testing.T) {
+	e, dir := newTestEngine(t, map[string]string{"a.md": "BEFORE", "b.md": "INDEPENDENT"})
+	e.SetApprovalMode("manual")
+	fake := llm.NewFake()
+	fake.Push(llm.Tool("self_check", map[string]any{
+		"kind": "solve", "candidates": []any{map[string]any{"name": "x", "verdict": "rejected", "why": "不用"}},
+	}))
+	batch := llm.Call("write", "fs_write", map[string]any{"path": "a.md", "content": "AFTER"})
+	batch.ToolCalls = append(batch.ToolCalls,
+		llm.Call("dependent", "fs_read", map[string]any{"path": "./a.md"}).ToolCalls[0],
+		llm.Call("independent", "fs_read", map[string]any{"path": "b.md"}).ToolCalls[0],
+	)
+	fake.Push(batch)
+	fake.Push(llm.Text("完成")...)
+	e.llm.Provider = fake
+	ch, off := e.bus.SubscribeAll()
+	defer off()
+	rc := e.CreateRun("sess-test", "处理两个文件", "", protocol.LaneTask)
+	if rc == nil {
+		t.Fatal("no run")
+	}
+	approval := ""
+	independentDone := false
+	deadline := time.After(8 * time.Second)
+	for approval == "" || !independentDone {
+		select {
+		case ev := <-ch:
+			var data struct {
+				CallID, ApprovalID string
+				OK                 bool
+			}
+			if ev.Type != protocol.EvToolResult && ev.Type != protocol.EvApprovalRequested {
+				continue
+			}
+			if err := json.Unmarshal(ev.Payload, &data); err != nil {
+				t.Fatal(err)
+			}
+			switch ev.Type {
+			case protocol.EvApprovalRequested:
+				if data.CallID != "write" {
+					t.Fatalf("unexpected approval: %s", ev.Payload)
+				}
+				approval = data.ApprovalID
+			case protocol.EvToolResult:
+				if data.CallID != "independent" || !data.OK {
+					t.Fatalf("premature result: %s", ev.Payload)
+				}
+				independentDone = true
+			}
+		case <-deadline:
+			t.Fatalf("no independent result during approval, approval=%q done=%v", approval, independentDone)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "a.md")); err != nil || string(b) != "BEFORE" {
+		t.Fatalf("changed without approval: %s %v", b, err)
+	}
+	if err := e.ResolveApproval(approval, "approve"); err != nil {
+		t.Fatal(err)
+	}
+	if state := waitRunTerminal(t, rc, 8*time.Second); state != protocol.RunDone {
+		t.Fatalf("state %s", state)
+	}
+	reqs := fake.AllRequests()
+	want := []string{"write", "dependent", "independent"}
+	got := []string{}
+	for _, m := range reqs[len(reqs)-1].Messages {
+		switch m.ToolCallID {
+		case "write", "dependent", "independent":
+			got = append(got, m.ToolCallID)
+			if m.ToolCallID == "dependent" && !strings.Contains(m.Content, "AFTER") {
+				t.Fatal(m.Content)
+			}
+		}
+	}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestParallelWriteKeepsUserTempFile(t *testing.T) {
+	e, dir := newTestEngine(t, map[string]string{"x.md.polo-tmp": "preserve"})
+	out, _ := newRT(e).RunParallel(t.Context(), "test-run", "batch", map[string]any{"jobs": []any{
+		map[string]any{"tool": "fs_write", "args": map[string]any{"path": "x.md", "content": "hello"}},
+		map[string]any{"tool": "fs_read", "args": map[string]any{"path": "x.md.polo-tmp"}},
+	}})
+	if b, err := os.ReadFile(filepath.Join(dir, "x.md.polo-tmp")); err != nil || string(b) != "preserve" || !strings.Contains(out, "2/2 成功") {
+		t.Fatalf("temp collision: %s %v %s", b, err, out)
+	}
+}
+
+func TestParallelExplicitGuards(t *testing.T) {
+	e, dir := newTestEngine(t, nil)
+	rt := newRT(e)
+	write := map[string]any{"tool": "fs_write", "args": map[string]any{"path": "x.md", "content": "unsafe"}}
+	for _, bad := range []any{
+		map[string]any{"tool": "parallel"},
+		map[string]any{"tool": "fs_read", "args": "{oops"},
+	} {
+		out, _ := rt.RunParallel(t.Context(), "test-run", "batch", map[string]any{"jobs": []any{write, bad}})
+		if !strings.Contains(out, "INVALID_ARGS") {
+			t.Fatal(out)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "x.md")); !os.IsNotExist(err) {
+			t.Fatal("invalid batch caused side effect")
+		}
+	}
+	out, _ := rt.RunParallel(t.Context(), "test-run", "batch", map[string]any{"jobs": []any{
+		map[string]any{"tool": "fs_read", "args": map[string]any{"path": "../outside.txt"}},
+	}})
+	if !strings.Contains(out, "PATH_DENIED") {
+		t.Fatal(out)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, oc := rt.RunParallel(ctx, "test-run", "batch", map[string]any{"jobs": []any{write}}); oc != "cancelled" {
+		t.Fatal(oc)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "x.md")); !os.IsNotExist(err) {
+		t.Fatal("cancelled batch caused side effect")
 	}
 }
 

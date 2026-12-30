@@ -54,7 +54,7 @@ type Engine struct {
 	pendMu       sync.Mutex
 	approvals    map[string]chan agent.ApprovalOutcome
 	clarifies    map[string]chan agent.ClarifyAnswer
-	objections   map[string]chan string
+	objections   map[string]chan agent.ObjectionDecision
 	// 反驳去重 (runId|actionHash) -> true
 	objectionMu  sync.Mutex
 	objectionsSeen map[string]bool
@@ -114,7 +114,7 @@ func New(o Options) (*Engine, error) {
 		leases:         map[string]string{},
 		approvals:      map[string]chan agent.ApprovalOutcome{},
 		clarifies:      map[string]chan agent.ClarifyAnswer{},
-		objections:     map[string]chan string{},
+		objections:     map[string]chan agent.ObjectionDecision{},
 		objectionsSeen: map[string]bool{},
 		grants:         map[string]bool{},
 		alwaysAllowed:  map[string]bool{},
@@ -268,15 +268,16 @@ func (e *Engine) Emit(lane protocol.Lane, sessionID, runID string, typ protocol.
 
 // SessionCtx 是一个会话的运行时（不是锁）。
 type SessionCtx struct {
-	ID          string
-	mu          sync.Mutex
-	chatHist    []agent.Message // 对话轨自己的历史
-	runs        map[string]*RunCtx
-	queue       []string // 等当前任务结束再创建的任务原文
-	chatCtx     context.Context
-	cancelChat  context.CancelFunc
-	chatBusy    bool
-	pendingChat []string // 等待对话模型处理的用户消息，按到达顺序消费
+	ID             string
+	mu             sync.Mutex
+	chatHist       []agent.Message // 对话轨自己的历史
+	runs           map[string]*RunCtx
+	queue          []string // 等当前任务结束再创建的任务原文
+	chatCtx        context.Context
+	cancelChat     context.CancelFunc
+	chatBusy       bool
+	chatCheckpoint *chatCheckpoint
+	pendingChat    []string // 等待对话模型处理的用户消息，按到达顺序消费
 	// 当前轮用户原文，后续排队的消息不能覆盖它。
 	lastUserText string
 	// 对话轨最近一次路由（给 route.override 用）
@@ -293,10 +294,11 @@ type RunCtx struct {
 	injectInterject  bool
 	interjectContent string
 	// interjected 表示用户发了 interject（用于 cancel 后区分「interject 重启」与「用户取消」）
-	interjected bool
-	clock       *agent.RunClock
-	subMu       sync.Mutex
-	subs        map[string]*SubCtx
+	interjected  bool
+	clock        *agent.RunClock
+	resumeEngine *agent.Engine // 同一进程内继续，保留自问、反问次数和已加载的工具
+	subMu        sync.Mutex
+	subs         map[string]*SubCtx
 	// waiting 表示 Run 现在在等哪张卡（"" | clarification | objection）
 	waiting string
 	// noAutoStart 为 true 时调度器不自动启动它（测试里「先排脚本再启动」用）
@@ -322,6 +324,7 @@ func (e *Engine) EnsureSession(id string) *SessionCtx {
 	}
 	s := &SessionCtx{ID: id, runs: map[string]*RunCtx{}, lastRoute: map[string]string{}}
 	s.chatCtx, s.cancelChat = context.WithCancel(e.rootCtx)
+	e.restoreNetworkRuns(s)
 	e.sessions[id] = s
 	e.currentSession = id
 	if _, err := e.st.EnsureSession(id, e.ws.ID); err != nil {

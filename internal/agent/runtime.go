@@ -20,6 +20,12 @@ type ClarifyAnswer struct {
 	Text     string
 }
 
+// ObjectionDecision 将用户方案与显式授权分开。
+type ObjectionDecision struct {
+	Choice string // accept | override | custom | warn
+	Text   string
+}
+
 // SubTask 是派生子 Agent 的载荷（§8，自包含）。
 type SubTask struct {
 	Task        string `json:"task"`
@@ -70,7 +76,7 @@ type Runtime interface {
 	AskUser(ctx context.Context, runID string, c Clarification) (ClarifyAnswer, error)
 
 	// RaiseObjection 弹反驳卡；stance=block 时阻塞。
-	RaiseObjection(ctx context.Context, runID string, o Objection) (string, error)
+	RaiseObjection(ctx context.Context, runID string, o Objection) (ObjectionDecision, error)
 
 	// LeaseWrite 申请 path lease（写路径互斥，§5.7）。
 	LeaseWrite(runID, relPath string) (release func(), owner string, ok bool)
@@ -125,7 +131,10 @@ type Runtime interface {
 	// PathExists 判断工作区相对路径是否已存在（fs_write 覆盖判定）。
 	PathExists(rel string) bool
 
-	// RunParallel 跑一批并行子任务（工作池 + 抢占式队列）。
+	// ToolAccess 返回调度所需的资源范围，不授予执行权限。
+	ToolAccess(name string, args map[string]any) tools.Access
+
+	// RunParallel 运行显式提交的一批工具调用。
 	// 返回 (结果文本, outcome)；outcome 语义同 runOne 的第二个返回值。
 	RunParallel(ctx context.Context, runID, callID string, args map[string]any) (string, string)
 }

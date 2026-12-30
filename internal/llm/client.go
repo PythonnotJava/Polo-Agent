@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// Client 是 Provider 的包装：优先级调度 + 指数退避重试 + max_tokens 降档。
+// Client 是 Provider 的包装：优先级调度 + 瞬态故障重连 + max_tokens 降档。
 type Client struct {
 	Provider  Provider
 	Sched     *Scheduler
@@ -18,11 +18,11 @@ type Client struct {
 
 // NewClient 建一个带调度与重试的客户端。
 func NewClient(p Provider, s *Scheduler) *Client {
-	return &Client{Provider: p, Sched: s, MaxRetry: 3, BaseDelay: 400 * time.Millisecond}
+	return &Client{Provider: p, Sched: s, MaxRetry: 5, BaseDelay: 5 * time.Second}
 }
 
-// Complete 做一次补全：先拿优先级槽，再重试。
-func (c *Client) Complete(ctx context.Context, req Request) (*Response, error) {
+// 每次请求单独占调度位，等待重连期间允许其他任务通过。
+func (c *Client) attempt(ctx context.Context, req Request) (*Response, error) {
 	prio := PriorityFor(req.Purpose)
 	release := func() {}
 	if c.Sched != nil {
@@ -33,18 +33,27 @@ func (c *Client) Complete(ctx context.Context, req Request) (*Response, error) {
 		release = r
 	}
 	defer release()
+	return c.Provider.Complete(ctx, req)
+}
 
+func (c *Client) Complete(ctx context.Context, req Request) (*Response, error) {
 	attempt := 0
 	maxTokens := req.MaxTokens
 	for {
+		if ctx.Err() != nil {
+			return nil, ErrContextCanceled
+		}
 		r2 := req
 		r2.MaxTokens = maxTokens
-		resp, err := c.Provider.Complete(ctx, r2)
+		resp, err := c.attempt(ctx, r2)
+		if ctx.Err() != nil || errors.Is(err, ErrContextCanceled) || errors.Is(err, context.Canceled) {
+			return nil, ErrContextCanceled
+		}
+		if err == nil {
+			err = checkCompleteResponse(resp)
+		}
 		if err == nil {
 			return resp, nil
-		}
-		if ctx.Err() != nil || errors.Is(err, ErrContextCanceled) {
-			return nil, ErrContextCanceled
 		}
 		// max_tokens 被拒 → 降档重试（不消耗重试次数）
 		var mtErr *ErrMaxTokensRejected
@@ -59,16 +68,13 @@ func (c *Client) Complete(ctx context.Context, req Request) (*Response, error) {
 			maxTokens = next
 			continue
 		}
-		// 是否值得重试
-		retryable := true
-		var he *HTTPError
-		if errors.As(err, &he) {
-			retryable = he.Retryable()
-		}
-		if !retryable || attempt >= c.MaxRetry {
+		if !transient(err) {
 			return nil, err
 		}
-		delay := c.BaseDelay << attempt
+		if attempt >= c.MaxRetry {
+			return nil, &RetriesExhausted{Attempts: attempt, Err: err}
+		}
+		delay := c.retryDelay(attempt, err, time.Now())
 		attempt++
 		if c.OnRetry != nil {
 			c.OnRetry(attempt, err, delay)

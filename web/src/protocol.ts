@@ -12,6 +12,7 @@ export type EventType =
   | 'thought.delta'
   | 'thinking.started'
   | 'thinking.done'
+  | 'model.recovery'
   | 'route.decided'
   | 'route.overridden'
   | 'run.created'
@@ -116,6 +117,7 @@ export const EVENTS = {
   THOUGHT_DELTA: 'thought.delta',
   THINKING_STARTED: 'thinking.started',
   THINKING_DONE: 'thinking.done',
+  MODEL_RECOVERY: 'model.recovery',
   ROUTE_DECIDED: 'route.decided',
   ROUTE_OVERRIDDEN: 'route.overridden',
   RUN_CREATED: 'run.created',
@@ -197,6 +199,7 @@ export interface Budget {
 }
 
 export interface RunInfo {
+  toolProgress?: { active: number; completed: number; failed: number; latest: string };
   runId: string; goal: string; state: RunState; phase?: Phase;
   turns?: number; elapsedMs?: number; waiting?: string; subAgents?: number;
 }

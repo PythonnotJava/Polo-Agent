@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"polo-agent/internal/httpclient"
 )
 
 // ResponsesProvider 适配 OpenAI 的 Responses API（POST /responses）。
@@ -53,14 +55,14 @@ func (p *ResponsesProvider) url() string {
 }
 
 type respRequest struct {
-	Model        string          `json:"model"`
-	Instructions string          `json:"instructions,omitempty"`
-	Input        []any           `json:"input"`
-	Tools        []any           `json:"tools,omitempty"`
-	MaxTokens    int             `json:"max_output_tokens,omitempty"`
-	Temperature  float64         `json:"temperature,omitempty"`
-	Reasoning    *respReasoning  `json:"reasoning,omitempty"`
-	Stream       bool            `json:"stream,omitempty"`
+	Model        string         `json:"model"`
+	Instructions string         `json:"instructions,omitempty"`
+	Input        []any          `json:"input"`
+	Tools        []any          `json:"tools,omitempty"`
+	MaxTokens    int            `json:"max_output_tokens,omitempty"`
+	Temperature  float64        `json:"temperature,omitempty"`
+	Reasoning    *respReasoning `json:"reasoning,omitempty"`
+	Stream       bool           `json:"stream,omitempty"`
 }
 
 type respReasoning struct {
@@ -156,6 +158,9 @@ type respOutputItem struct {
 }
 
 type respUsage struct {
+	Details struct {
+		Cached *int `json:"cached_tokens"`
+	} `json:"input_tokens_details"`
 	InputTokens  int `json:"input_tokens"`
 	OutputTokens int `json:"output_tokens"`
 	TotalTokens  int `json:"total_tokens"`
@@ -190,6 +195,7 @@ func parseResponses(raw []byte) (*Response, error) {
 			TotalTokens:      parsed.Usage.TotalTokens,
 		},
 	}
+	out.Usage.recordCache(parsed.Usage.Details.Cached)
 	if out.Usage.TotalTokens == 0 {
 		out.Usage.TotalTokens = out.Usage.PromptTokens + out.Usage.CompletionTokens
 	}
@@ -231,7 +237,7 @@ func (p *ResponsesProvider) Complete(ctx context.Context, req Request) (*Respons
 	if p.APIKey != "" {
 		hreq.Header.Set("Authorization", "Bearer "+p.APIKey)
 	}
-	resp, err := p.client().Do(hreq)
+	resp, err := httpclient.Do(p.client(), hreq)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ErrContextCanceled
@@ -239,12 +245,15 @@ func (p *ResponsesProvider) Complete(ctx context.Context, req Request) (*Respons
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
+	raw, readErr := io.ReadAll(resp.Body)
+	if readErr != nil && resp.StatusCode == http.StatusOK {
+		return nil, fmt.Errorf("llm: 读取响应失败: %w", readErr)
+	}
 	if resp.StatusCode != 200 {
-		if IsMaxTokensRejected(fmt.Errorf("%s", string(raw))) {
+		if (resp.StatusCode == 400 || resp.StatusCode == 422) && IsMaxTokensRejected(fmt.Errorf("%s", string(raw))) {
 			return nil, &ErrMaxTokensRejected{Limit: body.MaxTokens, Msg: string(raw)}
 		}
-		return nil, &HTTPError{Status: resp.StatusCode, Body: string(raw)}
+		return nil, &HTTPError{Status: resp.StatusCode, Body: string(raw), RetryAfter: resp.Header.Get("Retry-After")}
 	}
 	return parseResponses(raw)
 }
@@ -264,7 +273,7 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req Request) (<-chan Str
 	if p.APIKey != "" {
 		hreq.Header.Set("Authorization", "Bearer "+p.APIKey)
 	}
-	resp, err := p.client().Do(hreq)
+	resp, err := httpclient.Do(p.client(), hreq)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ErrContextCanceled
@@ -274,7 +283,7 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req Request) (<-chan Str
 	if resp.StatusCode != 200 {
 		raw, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		return nil, &HTTPError{Status: resp.StatusCode, Body: string(raw)}
+		return nil, &HTTPError{Status: resp.StatusCode, Body: string(raw), RetryAfter: resp.Header.Get("Retry-After")}
 	}
 	ch := make(chan StreamChunk, 64)
 	go func() {

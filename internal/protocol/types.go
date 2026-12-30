@@ -28,6 +28,7 @@ const (
 	EvThoughtDelta     EventType = "thought.delta"
 	EvThinkingStarted  EventType = "thinking.started"
 	EvThinkingDone     EventType = "thinking.done"
+	EvModelRecovery    EventType = "model.recovery"
 
 	EvRouteDecided    EventType = "route.decided"
 	EvRouteOverridden EventType = "route.overridden"

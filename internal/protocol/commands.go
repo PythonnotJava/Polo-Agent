@@ -44,7 +44,7 @@ func EventTypes() []EventType {
 	return []EventType{
 		EvWorkspaceOpened, EvSessionCreated, EvSessionUpdated,
 		EvMessageDelta, EvMessageCompleted, EvThoughtDelta,
-		EvThinkingStarted, EvThinkingDone,
+		EvThinkingStarted, EvThinkingDone, EvModelRecovery,
 		EvRouteDecided, EvRouteOverridden,
 		EvRunCreated, EvRunState, EvRunSteered,
 		EvSelfCheckRecorded, EvPhaseChanged,

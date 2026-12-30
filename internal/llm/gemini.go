@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"polo-agent/internal/httpclient"
 )
 
 // GeminiProvider 适配 Google Gemini 的 generateContent。
@@ -167,9 +169,10 @@ type gemCandidate struct {
 type gemResponse struct {
 	Candidates []gemCandidate `json:"candidates"`
 	Usage      struct {
-		PromptTokenCount        int `json:"promptTokenCount"`
-		CandidatesTokenCount    int `json:"candidatesTokenCount"`
-		TotalTokenCount         int `json:"totalTokenCount"`
+		CachedTokens         *int `json:"cachedContentTokenCount"`
+		PromptTokenCount     int  `json:"promptTokenCount"`
+		CandidatesTokenCount int  `json:"candidatesTokenCount"`
+		TotalTokenCount      int  `json:"totalTokenCount"`
 	} `json:"usageMetadata"`
 	Error *struct {
 		Message string `json:"message"`
@@ -192,6 +195,7 @@ func parseGemini(raw []byte) (*Response, error) {
 		CompletionTokens: parsed.Usage.CandidatesTokenCount,
 		TotalTokens:      parsed.Usage.TotalTokenCount,
 	}}
+	out.Usage.recordCache(parsed.Usage.CachedTokens)
 	for _, c := range parsed.Candidates {
 		if c.FinishReason != "" {
 			out.FinishReason = c.FinishReason
@@ -228,7 +232,7 @@ func (p *GeminiProvider) Complete(ctx context.Context, req Request) (*Response, 
 		return nil, err
 	}
 	hreq.Header.Set("Content-Type", "application/json")
-	resp, err := p.client().Do(hreq)
+	resp, err := httpclient.Do(p.client(), hreq)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ErrContextCanceled
@@ -236,12 +240,15 @@ func (p *GeminiProvider) Complete(ctx context.Context, req Request) (*Response, 
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
+	raw, readErr := io.ReadAll(resp.Body)
+	if readErr != nil && resp.StatusCode == http.StatusOK {
+		return nil, fmt.Errorf("llm: 读取响应失败: %w", readErr)
+	}
 	if resp.StatusCode != 200 {
-		if IsMaxTokensRejected(fmt.Errorf("%s", string(raw))) {
+		if (resp.StatusCode == 400 || resp.StatusCode == 422) && IsMaxTokensRejected(fmt.Errorf("%s", string(raw))) {
 			return nil, &ErrMaxTokensRejected{Limit: req.MaxTokens, Msg: string(raw)}
 		}
-		return nil, &HTTPError{Status: resp.StatusCode, Body: string(raw)}
+		return nil, &HTTPError{Status: resp.StatusCode, Body: string(raw), RetryAfter: resp.Header.Get("Retry-After")}
 	}
 	return parseGemini(raw)
 }
@@ -261,7 +268,7 @@ func (p *GeminiProvider) Stream(ctx context.Context, req Request) (<-chan Stream
 		return nil, err
 	}
 	hreq.Header.Set("Content-Type", "application/json")
-	resp, err := p.client().Do(hreq)
+	resp, err := httpclient.Do(p.client(), hreq)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ErrContextCanceled
@@ -271,7 +278,7 @@ func (p *GeminiProvider) Stream(ctx context.Context, req Request) (<-chan Stream
 	if resp.StatusCode != 200 {
 		raw, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		return nil, &HTTPError{Status: resp.StatusCode, Body: string(raw)}
+		return nil, &HTTPError{Status: resp.StatusCode, Body: string(raw), RetryAfter: resp.Header.Get("Retry-After")}
 	}
 	ch := make(chan StreamChunk, 64)
 	go func() {

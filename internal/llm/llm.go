@@ -22,8 +22,9 @@ const (
 
 // Message 是 LLM 请求/响应里的消息。
 type Message struct {
-	Role    Role       `json:"role"`
-	Content string     `json:"content"`
+	Continuation *Continuation `json:"-"`
+	Role         Role          `json:"role"`
+	Content      string        `json:"content"`
 	// ToolCalls 是 assistant 发出的工具调用（非空时 Content 可为空）。
 	ToolCalls []ToolCall `json:"toolCalls,omitempty"`
 	// ToolCallID 是 Role=tool 时对应的调用 id。
@@ -63,6 +64,7 @@ type Request struct {
 
 // Response 是一次补全的（非流式）结果。
 type Response struct {
+	Continuation *Continuation `json:"-"`
 	Content      string
 	ToolCalls    []ToolCall
 	FinishReason string
@@ -71,6 +73,8 @@ type Response struct {
 
 // Usage 是 token 用量。
 type Usage struct {
+	CacheHitTokens   int `json:"cacheHitTokens,omitempty"`
+	CacheMissTokens  int `json:"cacheMissTokens,omitempty"`
 	PromptTokens     int `json:"promptTokens"`
 	CompletionTokens int `json:"completionTokens"`
 	TotalTokens      int `json:"totalTokens"`
@@ -78,10 +82,10 @@ type Usage struct {
 
 // StreamChunk 是流式增量。
 type StreamChunk struct {
-	DeltaText   string
-	DeltaThink  string
-	ToolCall    *ToolCall // 一个完整的工具调用（在流结束时给出）
-	Final       *Response // 结束时给出完整结果
+	DeltaText  string
+	DeltaThink string
+	ToolCall   *ToolCall // 一个完整的工具调用（在流结束时给出）
+	Final      *Response // 结束时给出完整结果
 }
 
 // Provider 是模型适配器。
@@ -120,8 +124,9 @@ func IsMaxTokensRejected(err error) bool {
 
 // HTTPError 是一次 HTTP 调用失败（含状态码与体，便于重试判断）。
 type HTTPError struct {
-	Status int
-	Body   string
+	Status     int
+	Body       string
+	RetryAfter string
 }
 
 func (e *HTTPError) Error() string {
@@ -132,7 +137,7 @@ func (e *HTTPError) Error() string {
 	return fmt.Sprintf("llm: HTTP %d: %s", e.Status, b)
 }
 
-// Retryable 判断是否值得退避重试（429 / 5xx / 网络错误）。
+// Retryable 判断是否值得退避重试。
 func (e *HTTPError) Retryable() bool {
-	return e.Status == 429 || e.Status == 408 || e.Status >= 500
+	return e.Status == 429 || e.Status == 408 || e.Status == 502 || e.Status == 503 || e.Status == 504
 }

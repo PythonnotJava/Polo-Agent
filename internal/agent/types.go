@@ -6,6 +6,7 @@ import (
 	"context"
 	"time"
 
+	"polo-agent/internal/llm"
 	"polo-agent/internal/protocol"
 )
 
@@ -96,6 +97,10 @@ type AgentSpec struct {
 
 // Message 是 transcript 里的一条。
 type Message struct {
+	// Only used to reconstruct the provider request in memory.
+	Continuation *llm.Continuation `json:"-"`
+	RunSnapshot  string            `json:"-"`
+
 	Role       string     `json:"role"` // system | user | assistant | tool
 	Content    string     `json:"content"`
 	ToolCalls  []ToolCall `json:"toolCalls,omitempty"`
@@ -205,7 +210,7 @@ var capabilityTools = map[string]bool{
 	"fs_read": true, "fs_write": true, "fs_delete": true,
 	"fs_list": true, "fs_search": true, "shell_exec": true,
 	"shell_exec_background": true, "skill_read": true,
-	"mcp_activate": true, "spawn_subagents": true, "run_parallel": true,
+	"mcp_activate": true, "spawn_subagents": true, "parallel": true, "run_parallel": true,
 }
 
 // IsCapabilityTool 判断工具是否是能力工具（受 self_check 门禁）。

@@ -120,7 +120,7 @@ func (e *Engine) runSubAgent(ctx context.Context, parentRunID string, task agent
 }
 
 // subWhitelist 是子 Agent 的工具白名单（只读）。
-var subWhitelist = []string{"fs_read", "fs_list", "fs_search", "self_check", "run_parallel", "mcp__"}
+var subWhitelist = []string{"fs_read", "fs_list", "fs_search", "self_check", "parallel", "run_parallel", "mcp__"}
 
 func taskPrompt(t agent.SubTask) string {
 	b, _ := json.MarshalIndent(map[string]any{

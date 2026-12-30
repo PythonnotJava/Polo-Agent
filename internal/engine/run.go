@@ -97,7 +97,9 @@ func (e *Engine) CreateRun(sessionID, goal, parentID string, lane protocol.Lane)
 // startRun 启动一个 Run 的 goroutine。
 func (e *Engine) startRun(rc *RunCtx) {
 	rc.mu.Lock()
-	if rc.Run.State != protocol.RunQueued && rc.Run.State != protocol.RunPaused && rc.Run.State != protocol.RunInterrupted {
+	// A stale scheduler snapshot must not resume an interrupted request.
+	// Only ResumeRun may move the checkpoint back into the queue.
+	if rc.Run.State != protocol.RunQueued {
 		rc.mu.Unlock()
 		return
 	}
@@ -126,6 +128,9 @@ func (e *Engine) execRun(rc *RunCtx) {
 		// 把最新 transcript 写回 Run（budget 是传指针进去的，已就地累加）
 		rc.mu.Lock()
 		rc.Run.Transcript = eng.Transcript
+		if res.Outcome == "interrupted" {
+			rc.resumeEngine = eng
+		}
 		rc.mu.Unlock()
 
 		if res.Outcome == "cancelled" && rc.wasInterjected() {
@@ -166,6 +171,8 @@ func (rc *RunCtx) wasInterjected() bool {
 func (e *Engine) buildRunEngine(rc *RunCtx) *agent.Engine {
 	rc.mu.Lock()
 	run := rc.Run
+	eng := rc.resumeEngine
+	rc.resumeEngine = nil
 	rc.mu.Unlock()
 	mc := e.mainModelCard()
 	spec := agent.AgentSpec{
@@ -185,15 +192,27 @@ func (e *Engine) buildRunEngine(rc *RunCtx) *agent.Engine {
 		SkillSection: e.refreshedSkillSection(),
 		MCPSection:   e.mcp.PromptSection(),
 		PrefsSection: e.prefs.PromptSection(),
-		RunsSnapshot: e.RunSnapshotText(run.SessionID),
 		ToolList:     e.toolListText(),
 		Role:         "main",
 	})
 	rt := &runtimeImpl{e: e, role: protocol.RoleMain, runID: run.ID}
-	eng := agent.NewEngine(spec, rt, e.llm)
+	if eng == nil {
+		eng = agent.NewEngine(spec, rt, e.llm)
+	} else {
+		eng.Spec, eng.RT, eng.Client = spec, rt, e.llm
+	}
 	eng.RunID = run.ID
 	eng.ToolMeta = e.toolMetaMap()
 	eng.Transcript = append([]agent.Message{}, run.Transcript...)
+	if n := len(eng.Transcript); n > 0 {
+		last := &eng.Transcript[n-1]
+		if last.Role == "user" && last.RunSnapshot == "" {
+			last.RunSnapshot = e.RunSnapshotText(run.SessionID)
+			if n == 1 && isWorkspaceOverview(last.Content, e.ws.Root) {
+				last.RunSnapshot += workspacePreview(e.ws.Root)
+			}
+		}
+	}
 	return eng
 }
 
@@ -268,6 +287,9 @@ func (e *Engine) finishRun(rc *RunCtx, res agent.EngineResult) {
 		run.Error = res.Reason
 	case "cancelled":
 		run.State = protocol.RunCancelled
+	case "interrupted":
+		run.State = protocol.RunInterrupted
+		run.Error = res.Reason
 	case "error":
 		run.State = protocol.RunError
 		run.Error = res.Reason

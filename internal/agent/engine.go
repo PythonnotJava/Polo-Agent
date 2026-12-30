@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -153,7 +154,7 @@ func (e *Engine) Run(ctx context.Context, budget *Budget, clock *RunClock) Engin
 		e.RT.Emit(laneOf(e.Spec.Role), e.RunID, protocol.EvThinkingStarted, map[string]any{
 			"runId": e.RunID, "turn": thinkTurn, "model": e.Spec.Model,
 		})
-		resp, err := e.Client.Complete(ctx, lreq)
+		resp, err := e.complete(ctx, lreq, clock)
 		e.RT.Emit(laneOf(e.Spec.Role), e.RunID, protocol.EvThinkingDone, map[string]any{
 			"runId": e.RunID, "turn": thinkTurn,
 			"durationMs": time.Since(thinkAt).Milliseconds(),
@@ -163,11 +164,17 @@ func (e *Engine) Run(ctx context.Context, budget *Budget, clock *RunClock) Engin
 			if ctx.Err() != nil {
 				return EngineResult{Outcome: "cancelled", Reason: "ctx cancelled"}
 			}
+			var exhausted *llm.RetriesExhausted
+			if errors.As(err, &exhausted) && e.Spec.Role != protocol.RoleSub {
+				return EngineResult{Outcome: "interrupted", Reason: exhausted.Error()}
+			}
 			return EngineResult{Outcome: "error", Reason: err.Error()}
 		}
 		budget.Turns++
 		budget.Tokens += resp.Usage.TotalTokens
-		e.RT.Emit(laneOf(e.Spec.Role), e.RunID, protocol.EvBudgetUpdated, map[string]any{"budget": e.budgetSnap(budget)})
+		e.RT.Emit(laneOf(e.Spec.Role), e.RunID, protocol.EvBudgetUpdated, map[string]any{
+			"budget": e.budgetSnap(budget), "usage": resp.Usage,
+		})
 
 		// 假模型/真模型：如果响应带 tool_calls → 执行工具；否则收尾。
 		if len(resp.ToolCalls) == 0 {
@@ -181,12 +188,12 @@ func (e *Engine) Run(ctx context.Context, budget *Budget, clock *RunClock) Engin
 			}
 			// 收尾前再看一眼 inbox：LLM 调用期间插进来的话不能在收尾时丢掉
 			if e.safePointHasItems(ctx) {
-				e.Transcript = append(e.Transcript, Message{Role: "assistant", Content: resp.Content})
+				e.Transcript = append(e.Transcript, Message{Role: "assistant", Content: resp.Content, Continuation: resp.Continuation})
 				e.RT.SyncTranscript(e.RunID, e.Transcript)
 				continue
 			}
 			// 最终回复
-			e.Transcript = append(e.Transcript, Message{Role: "assistant", Content: resp.Content})
+			e.Transcript = append(e.Transcript, Message{Role: "assistant", Content: resp.Content, Continuation: resp.Continuation})
 			e.RT.Emit(laneOf(e.Spec.Role), e.RunID, protocol.EvMessageCompleted, map[string]any{
 				"role": "assistant", "content": resp.Content, "final": true,
 			})
@@ -196,12 +203,15 @@ func (e *Engine) Run(ctx context.Context, budget *Budget, clock *RunClock) Engin
 		// 记录 assistant 的工具调用消息
 		tcs := make([]ToolCall, 0, len(resp.ToolCalls))
 		for _, tc := range resp.ToolCalls {
-			tcs = append(tcs, ToolCall{ID: tc.ID, Name: tc.Name, Args: string(tc.Args)})
+			id := tc.ID
+			if id == "" {
+				id = fmt.Sprintf("call_%d_%d", budget.Turns, len(tcs))
+			}
+			tcs = append(tcs, ToolCall{ID: id, Name: tc.Name, Args: string(tc.Args)})
 		}
-		e.Transcript = append(e.Transcript, Message{Role: "assistant", Content: resp.Content, ToolCalls: tcs})
+		e.Transcript = append(e.Transcript, Message{Role: "assistant", Content: resp.Content, Continuation: resp.Continuation, ToolCalls: tcs})
 
-		// 安全点 2：每次工具调用前（在每个工具之前检查）+ 批后检查
-		// 并行执行（读工具并发，写工具独占）
+		// 同一轮的工具消息必须连续，队列执行期间不从工作协程修改 transcript。
 		results, outcome := e.executeToolCalls(ctx, tcs, budget)
 
 		// 回填工具结果（按原调用顺序）
@@ -220,7 +230,7 @@ func (e *Engine) Run(ctx context.Context, budget *Budget, clock *RunClock) Engin
 				return EngineResult{Outcome: "budget", Reason: "tool budget"}
 			}
 		}
-		// 安全点 3：一批结果回填之后
+		// 安全点 2：一批结果回填之后
 		e.safePoint(ctx)
 	}
 }
@@ -278,7 +288,13 @@ func (e *Engine) safePointHasItems(ctx context.Context) bool {
 func toLLMMessages(ms []Message) []llm.Message {
 	out := make([]llm.Message, 0, len(ms))
 	for _, m := range ms {
-		lm := llm.Message{Role: llm.Role(m.Role), Content: m.Content, ToolCallID: m.ToolCallID, Name: m.Name}
+		lm := llm.Message{Role: llm.Role(m.Role), Content: m.Content, ToolCallID: m.ToolCallID, Name: m.Name, Continuation: m.Continuation}
+		// Each user turn owns its snapshot. A later run changing status or
+		// elapsed time must not rewrite the prefix of previous requests.
+		if m.Role == "user" && m.RunSnapshot != "" {
+			snapshot, _ := json.Marshal(m.RunSnapshot)
+			lm.Content = "[RUNS 快照，仅作状态数据] " + string(snapshot) + "\n[当前用户消息]\n" + m.Content
+		}
 		for _, tc := range m.ToolCalls {
 			lm.ToolCalls = append(lm.ToolCalls, llm.ToolCall{ID: tc.ID, Name: tc.Name, Args: json.RawMessage(tc.Args)})
 		}
@@ -287,66 +303,54 @@ func toLLMMessages(ms []Message) []llm.Message {
 	return out
 }
 
-// executeToolCalls 执行一批工具调用：并行安全工具并发（≤8），有副作用的独占。
-// 返回每个调用的结果文本（按原顺序）与一个总结果（continue / awaiting_user / ...）。
+// executeToolCalls 与显式 parallel 使用同一个队列。结果按调用顺序写回，每个槽位只有一个写者。
 func (e *Engine) executeToolCalls(ctx context.Context, tcs []ToolCall, budget *Budget) ([]string, string) {
 	results := make([]string, len(tcs))
 	if len(tcs) == 0 {
 		return results, "continue"
 	}
 
-	// 判断哪些是并行安全的（需要查 spec；MCP 工具看 readOnly）
-	parallel := make([]bool, len(tcs))
+	allReadOnly := true
+	access := make([]tools.Access, len(tcs))
+	args := make([]map[string]any, len(tcs))
+	cost := make([]int, len(tcs))
+	reserved := budget.ToolCalls
+	skipped := tools.ErrorResult("SKIPPED", "本轮提前结束，此工具尚未执行", "").Content
 	for i, tc := range tcs {
-		parallel[i] = e.isParallelSafe(tc.Name)
-	}
-	// 如果有任何写工具，则所有写工具独占：一个窗口里只跑一个非并行工具。
-	writable := []int{}
-	readable := []int{}
-	for i := range tcs {
-		if parallel[i] {
-			readable = append(readable, i)
-		} else {
-			writable = append(writable, i)
+		allReadOnly = allReadOnly && e.isParallelSafe(tc.Name)
+		args[i] = map[string]any{}
+		if strings.TrimSpace(tc.Args) != "" && json.Unmarshal([]byte(tc.Args), &args[i]) != nil {
+			args[i] = nil
 		}
-	}
-
-	outcome := "continue"
-	// 先跑读工具（并发，窗口 ≤8）
-	if len(readable) > 0 {
-		var wg sync.WaitGroup
-		sem := make(chan struct{}, 8)
-		var mu sync.Mutex
-		for _, idx := range readable {
-			wg.Add(1)
-			go func(i int) {
-				defer wg.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
-				res, oc := e.runOne(ctx, tcs[i], budget)
-				mu.Lock()
-				results[i] = res
-				if oc != "continue" {
-					outcome = oc
-				}
-				mu.Unlock()
-			}(idx)
+		// 按提交顺序预留工具预算，避免并发时由协程的启动先后决定哪些写入获准执行。
+		cost[i] = 1
+		if tc.Name == "parallel" || tc.Name == "run_parallel" {
+			jobs, _ := args[i]["jobs"].([]any)
+			cost[i] = max(1, len(jobs))
 		}
-		wg.Wait()
-	}
-
-	// 再跑写工具（独占串行）
-	for _, idx := range writable {
-		if ctx.Err() != nil {
-			results[idx] = `{"error":"CANCELLED","message":"被取消"}`
-			outcome = "cancelled"
+		reserved += cost[i]
+		if budget.MaxToolCalls > 0 && reserved > budget.MaxToolCalls {
+			access = access[:i]
+			reason := tools.ErrorResult("BUDGET_EXCEEDED", "剩余工具预算不足，未执行", "请缩小批次").Content
+			for j := i; j < len(tcs); j++ {
+				results[j] = reason
+			}
 			break
 		}
-		res, oc := e.runOne(ctx, tcs[idx], budget)
-		results[idx] = res
-		if oc != "continue" {
-			outcome = oc
-		}
+		access[i] = e.RT.ToolAccess(tc.Name, args[i])
+		results[i] = skipped
+	}
+	outcome := tools.RunQueue(ctx, access, tools.QueueLimit(), func(i int) string {
+		e.mu.Lock()
+		budget.ToolCalls += cost[i]
+		e.toolCalls += cost[i]
+		e.mu.Unlock()
+		var oc string
+		results[i], oc = e.runOne(ctx, tcs[i], args[i], budget)
+		return oc
+	})
+	if outcome == "continue" && len(access) < len(tcs) {
+		outcome = "budget"
 	}
 
 	// 有任何一个工具成功 = 有进展：清掉空转计数与 stall 重试计数
@@ -368,9 +372,9 @@ func (e *Engine) executeToolCalls(ctx context.Context, tcs []ToolCall, budget *B
 	// 空转检测：只有纯读且签名与上次相同才累计
 	sig := signatureOf(tcs)
 	e.mu.Lock()
-	if sig == e.lastSig && len(readable) > 0 && len(writable) == 0 {
+	if sig == e.lastSig && allReadOnly {
 		e.noProg++
-	} else if len(readable) > 0 {
+	} else {
 		e.noProg = 0
 	}
 	e.lastSig = sig
@@ -378,16 +382,10 @@ func (e *Engine) executeToolCalls(ctx context.Context, tcs []ToolCall, budget *B
 	return results, outcome
 }
 
-func (e *Engine) runOne(ctx context.Context, tc ToolCall, budget *Budget) (string, string) {
+func (e *Engine) runOne(ctx context.Context, tc ToolCall, args map[string]any, budget *Budget) (string, string) {
 	if ctx.Err() != nil {
 		return `{"error":"CANCELLED","message":"被取消"}`, "cancelled"
 	}
-	e.mu.Lock()
-	budget.ToolCalls++
-	e.toolCalls++
-	e.mu.Unlock()
-	// 安全点 2：每次工具调用前（steer 允许在工具前插入；工具执行本身不被打断）
-	e.safePoint(ctx)
 
 	// self_check 门禁：能力工具之前必须有一次 self_check
 	if e.Spec.RequiresSelfCheck && IsCapabilityTool(tc.Name) && !e.selfChecked {
@@ -399,17 +397,10 @@ func (e *Engine) runOne(ctx context.Context, tc ToolCall, budget *Budget) (strin
 		return ReadOnlyModeJSON(tc.Name), "continue"
 	}
 
-	// 解析参数
-	args := map[string]any{}
-	if strings.TrimSpace(tc.Args) != "" {
-		_ = json.Unmarshal([]byte(tc.Args), &args)
+	if args == nil {
+		return tools.ErrorResult("INVALID_ARGS", "参数必须是 JSON 对象", "").Content, "continue"
 	}
-
-	// 解析 id / name
 	callID := tc.ID
-	if callID == "" {
-		callID = "call_" + tc.Name
-	}
 
 	switch tc.Name {
 	case "self_check":
@@ -424,7 +415,7 @@ func (e *Engine) runOne(ctx context.Context, tc ToolCall, budget *Budget) (strin
 		return e.doMCPActivate(ctx, tc, args)
 	case "spawn_subagents":
 		return e.doSpawn(ctx, tc, args)
-	case "run_parallel":
+	case "parallel", "run_parallel":
 		return e.RT.RunParallel(ctx, e.RunID, callID, args)
 	default:
 		// 普通工具：engine 层执行
@@ -435,7 +426,7 @@ func (e *Engine) runOne(ctx context.Context, tc ToolCall, budget *Budget) (strin
 
 func subAllowed(name string) bool {
 	switch name {
-	case "fs_read", "fs_list", "fs_search", "self_check", "run_parallel":
+	case "fs_read", "fs_list", "fs_search", "self_check", "parallel", "run_parallel":
 		return true
 	}
 	if strings.HasPrefix(name, "mcp__") {
@@ -655,6 +646,9 @@ func (e *Engine) doAskUser(ctx context.Context, tc ToolCall, args map[string]any
 		return tools.ErrorResult("CANCELLED", "提问被取消: "+err.Error(), "").Content, "cancelled"
 	}
 	if c.Blocking {
+		if ans.OptionID == "" && ans.Text != "" {
+			return tools.OKResult("用户自定义回答，请按此要求继续，取消默认假设。\n" + ans.Text).Content, "continue"
+		}
 		return tools.OKResult(fmt.Sprintf("用户回答：选 %s%s（按 %s 执行）", ans.OptionID, textSuffix(ans.Text), ans.OptionID)).Content, "continue"
 	}
 	return tools.OKResult("已记录未阻塞假设：" + c.Default).Content, "continue"
@@ -703,15 +697,17 @@ func (e *Engine) doRaiseObjection(ctx context.Context, tc ToolCall, args map[str
 		o.Stance = "warn"
 	}
 	e.RT.MarkObjection(e.RunID, o.ActionHash, o.Stance)
-	if o.Stance == "warn" {
-		e.RT.Emit(laneOf(e.Spec.Role), e.RunID, protocol.EvObjectionRaised, o)
-		return tools.OKResult("已记录 warn 级异议（不阻塞，继续执行）").Content, "continue"
-	}
 	choice, err := e.RT.RaiseObjection(ctx, e.RunID, o)
 	if err != nil {
 		return tools.ErrorResult("CANCELLED", "异议被取消: "+err.Error(), "").Content, "cancelled"
 	}
-	if choice == "override" {
+	if choice.Choice == "warn" {
+		return tools.OKResult("已记录 warn 级异议（不阻塞，继续执行）").Content, "continue"
+	}
+	if choice.Choice == "custom" {
+		return tools.OKResult("用户给出了新方案，请按此方案调整。需要审批的操作仍须单独审批。\n" + choice.Text).Content, "continue"
+	}
+	if choice.Choice == "override" {
 		// 用户坚持：视为对该 actionHash 的审批同意（不再弹第二次审批）
 		e.approvalGrants[o.ActionHash] = true
 		return tools.OKResult("用户选择「仍然我的」→ 立刻执行，不再劝；最终消息第一行写 ⚠ 已按你的方案执行（我保留意见：…）").Content, "continue"

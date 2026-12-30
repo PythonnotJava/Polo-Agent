@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"polo-agent/internal/httpclient"
 )
 
 // AnthropicProvider 适配 Anthropic Messages API（流式 + 工具调用）。
@@ -129,7 +131,7 @@ func (p *AnthropicProvider) Complete(ctx context.Context, req Request) (*Respons
 		return nil, err
 	}
 	p.headers(hreq)
-	resp, err := p.client().Do(hreq)
+	resp, err := httpclient.Do(p.client(), hreq)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ErrContextCanceled
@@ -137,27 +139,26 @@ func (p *AnthropicProvider) Complete(ctx context.Context, req Request) (*Respons
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
+	raw, readErr := io.ReadAll(resp.Body)
+	if readErr != nil && resp.StatusCode == http.StatusOK {
+		return nil, fmt.Errorf("llm: 读取响应失败: %w", readErr)
+	}
 	if resp.StatusCode != 200 {
-		if IsMaxTokensRejected(fmt.Errorf("%s", string(raw))) {
+		if (resp.StatusCode == 400 || resp.StatusCode == 422) && IsMaxTokensRejected(fmt.Errorf("%s", string(raw))) {
 			return nil, &ErrMaxTokensRejected{Limit: body.MaxTokens, Msg: string(raw)}
 		}
-		return nil, &HTTPError{Status: resp.StatusCode, Body: string(raw)}
+		return nil, &HTTPError{Status: resp.StatusCode, Body: string(raw), RetryAfter: resp.Header.Get("Retry-After")}
 	}
 	var parsed struct {
-		Content []anBlock `json:"content"`
-		StopReason string `json:"stop_reason"`
-		Usage struct {
-			InputTokens  int `json:"input_tokens"`
-			OutputTokens int `json:"output_tokens"`
-		} `json:"usage"`
+		Content    []anBlock `json:"content"`
+		StopReason string    `json:"stop_reason"`
+		Usage      anUsage   `json:"usage"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return nil, fmt.Errorf("llm.anthropic: 解析响应失败: %w", err)
 	}
 	out := &Response{FinishReason: parsed.StopReason}
-	out.Usage = Usage{PromptTokens: parsed.Usage.InputTokens, CompletionTokens: parsed.Usage.OutputTokens,
-		TotalTokens: parsed.Usage.InputTokens + parsed.Usage.OutputTokens}
+	out.Usage = parsed.Usage.usage()
 	var sb strings.Builder
 	for _, blk := range parsed.Content {
 		switch blk.Type {
@@ -190,7 +191,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req Request) (<-chan Str
 	}
 	p.headers(hreq)
 	hreq.Header.Set("Accept", "text/event-stream")
-	resp, err := p.client().Do(hreq)
+	resp, err := httpclient.Do(p.client(), hreq)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ErrContextCanceled
@@ -200,7 +201,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req Request) (<-chan Str
 	if resp.StatusCode != 200 {
 		raw, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		return nil, &HTTPError{Status: resp.StatusCode, Body: string(raw)}
+		return nil, &HTTPError{Status: resp.StatusCode, Body: string(raw), RetryAfter: resp.Header.Get("Retry-After")}
 	}
 	ch := make(chan StreamChunk, 64)
 	go func() {
@@ -228,10 +229,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req Request) (<-chan Str
 				Type    string `json:"type"`
 				Index   int    `json:"index"`
 				Message *struct {
-					Usage struct {
-						InputTokens  int `json:"input_tokens"`
-						OutputTokens int `json:"output_tokens"`
-					} `json:"usage"`
+					Usage anUsage `json:"usage"`
 				} `json:"message"`
 				ContentBlock *anBlock `json:"content_block"`
 				Delta        *struct {
@@ -250,7 +248,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req Request) (<-chan Str
 			switch ev.Type {
 			case "message_start":
 				if ev.Message != nil {
-					acc.Usage.PromptTokens = ev.Message.Usage.InputTokens
+					acc.Usage = ev.Message.Usage.usage()
 				}
 			case "content_block_start":
 				if ev.ContentBlock != nil {

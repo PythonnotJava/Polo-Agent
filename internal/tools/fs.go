@@ -123,12 +123,24 @@ func (t *FSWrite) Execute(ctx context.Context, call Call) Result {
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		return ErrorResult("TOOL_EXECUTION_FAILED", err.Error(), "")
 	}
-	tmp := abs + ".polo-tmp"
-	if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {
+	// 每次写入独占临时文件，避免与并行写入的用户文件（如 a.polo-tmp）重名。
+	tmp, err := os.CreateTemp(filepath.Dir(abs), ".polo-*.tmp")
+	if err != nil {
 		return ErrorResult("TOOL_EXECUTION_FAILED", err.Error(), "")
 	}
-	if err := os.Rename(tmp, abs); err != nil {
-		os.Remove(tmp)
+	defer os.Remove(tmp.Name())
+	_, writeErr := tmp.WriteString(content)
+	closeErr := tmp.Close()
+	if writeErr != nil {
+		return ErrorResult("TOOL_EXECUTION_FAILED", writeErr.Error(), "")
+	}
+	if closeErr != nil {
+		return ErrorResult("TOOL_EXECUTION_FAILED", closeErr.Error(), "")
+	}
+	if ctx.Err() != nil {
+		return ErrorResult("CANCELLED", "写入已取消", "")
+	}
+	if err := os.Rename(tmp.Name(), abs); err != nil {
 		return ErrorResult("TOOL_EXECUTION_FAILED", err.Error(), "")
 	}
 	return OKResult(fmt.Sprintf("已写入 %s（%d 字节）", rel, len(content)))

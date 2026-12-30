@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useStore, type SessionItem } from './store';
 import { api, onEvent } from './bridge';
+import { RecoveryCards, observeRecovery } from './RecoveryCards';
 import { uiAlert, uiConfirm, uiPickDir, uiPrompt } from './dialogs';
 import { ModelsPanel } from './ModelsPanel';
 import { WatchPanel } from './WatchPanel';
@@ -34,10 +35,12 @@ async function loadHistory(sessionId: string) {
   if (!sessionId) return;
   try {
     const h = await api.history(sessionId);
+    if (useStore.getState().sessionId !== sessionId) return;
     useStore.getState().applyHistory(h);
     // Run 的运行条也要跟着换（runs 里是快照，不是事件流）
     try {
-      useStore.getState().setRuns(await api.runs(sessionId));
+      const runs = await api.runs(sessionId);
+      if (useStore.getState().sessionId === sessionId) useStore.getState().setRuns(runs);
     } catch {
       /* 忽略 */
     }
@@ -98,7 +101,10 @@ export function App() {
 
   // 事件订阅 + 启动时主动拉一次状态（OnStartup 的 workspace.opened 会早于订阅，丢）
   useEffect(() => {
-    const off = onEvent((ev: EventEnvelope) => useStore.getState().applyEvent(ev));
+    const off = onEvent((ev: EventEnvelope) => {
+      observeRecovery(ev);
+      useStore.getState().applyEvent(ev);
+    });
     (async () => {
       try {
         const st = await api.getStatus();
@@ -180,6 +186,7 @@ export function App() {
                 {s.feed.map((f) => renderFeedItem(f))}
               </div>
               <ThinkingBar />
+              <RecoveryCards key={s.sessionId} sessionId={s.sessionId} />
               <div className="rv-composer">
                 <div
                   className="rv-resize-handle"
@@ -222,6 +229,15 @@ export function App() {
   );
 }
 
+async function sendCardFeedback(runId: string | undefined, message: string) {
+  const { sessionId, runs } = useStore.getState();
+  if (runId && ['running', 'queued', 'awaiting_user', 'paused'].includes(runs[runId]?.state)) {
+    await api.routeOverride(sessionId, 'steer', runId, message);
+  } else {
+    await api.sendMessage(sessionId, message);
+  }
+}
+
 function renderFeedItem(f: any): React.ReactNode {
   switch (f.kind) {
     case 'msg':
@@ -242,9 +258,14 @@ function renderFeedItem(f: any): React.ReactNode {
           key={f.id}
           card={f.card}
           answer={f.answer}
-          onAnswer={async (optionId) => {
-            useStore.getState().answerClarificationLocal(f.id, optionId);
-            await api.clarificationAnswer(f.card.clarificationId, optionId, '');
+          onAnswer={async (optionId, text) => {
+            if (f.card.blocking) {
+              await api.clarificationAnswer(f.card.clarificationId, optionId, text);
+            } else {
+              const label = f.card.options?.find((o: { id: string }) => o.id === optionId)?.label;
+              await sendCardFeedback(f.card.runId, '补充回答「' + f.card.question + '」\n' + (text || label || optionId));
+            }
+            useStore.getState().answerClarificationLocal(f.id, optionId || text);
           }}
         />
       );
@@ -254,9 +275,17 @@ function renderFeedItem(f: any): React.ReactNode {
           key={f.id}
           card={f.card}
           choice={f.choice}
-          onResolve={async (choice) => {
-            useStore.getState().resolveObjectionLocal(f.id, choice);
-            await api.objectionResolve(f.card.objectionId, choice);
+          replyText={f.replyText}
+          onResolve={async (choice, text) => {
+            if (f.card.stance === 'warn') {
+              const answer = text || (choice === 'accept' ? '按建议改，' + f.card.alternative.join(' / ') : '保留我的方案');
+              await sendCardFeedback(f.card.runId, '关于「' + f.card.problem + '」的决定\n' + answer);
+            } else if (choice === 'custom') {
+              await api.objectionReply(f.card.objectionId, text);
+            } else {
+              await api.objectionResolve(f.card.objectionId, choice);
+            }
+            useStore.getState().resolveObjectionLocal(f.id, choice as 'accept' | 'override' | 'custom', text);
           }}
         />
       );
@@ -562,6 +591,7 @@ async function switchTo(id: string) {
 
 function RightPanel() {
   const s = useStore();
+  const { hit, miss } = s.promptCache;
   if (s.rightCollapsed) {
     return (
       <div className="rv-right rv-right-collapsed">
@@ -615,6 +645,12 @@ function RightPanel() {
       </div>
       <hr className="rv-divider" />
       <div className="rv-label">上下文用量</div>
+      {hit + miss > 0 && (
+        <div className="rv-small" style={{ marginTop: 6 }} title="本次打开会话后，按服务端返回的输入 token 数累计，仅统计提供缓存数据的请求">
+          缓存命中率 {((100 * hit) / (hit + miss)).toFixed(1)}%
+          <div className="rv-dim">命中 {hit.toLocaleString()} / {(hit + miss).toLocaleString()} 输入 token</div>
+        </div>
+      )}
       <div className="rv-small rv-dim" style={{ marginTop: 6 }}>{s.lastSeq} 条事件</div>
     </div>
   );

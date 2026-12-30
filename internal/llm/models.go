@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"polo-agent/internal/httpclient"
 )
 
 // ModelListItem 是「拉模型列表」返回的一条。
@@ -179,7 +181,7 @@ func listGeminiModels(ctx context.Context, c *http.Client, base, key string) ([]
 }
 
 func doJSON(c *http.Client, req *http.Request) ([]byte, error) {
-	resp, err := c.Do(req)
+	resp, err := httpclient.Do(c, req)
 	if err != nil {
 		return nil, err
 	}

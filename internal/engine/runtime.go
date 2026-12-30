@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,11 +20,12 @@ import (
 
 // runtimeImpl 是一个 Agent 实例的 Runtime（角色不同 → 工具白名单不同）。
 type runtimeImpl struct {
-	e         *Engine
-	role      protocol.Role
-	runID     string
-	whitelist []string // 空 = 全部
-	routed    bool     // 仅用于本轮对话，route_message 串行执行
+	e            *Engine
+	role         protocol.Role
+	runID        string
+	whitelist    []string // 空 = 全部
+	routed       bool     // 仅用于本轮对话，route_message 串行执行
+	resumedRoute bool     // 继续前已成功路由，不能重复创建任务
 }
 
 var _ agent.Runtime = (*runtimeImpl)(nil)
@@ -71,7 +73,7 @@ func (r *runtimeImpl) AskUser(ctx context.Context, runID string, c agent.Clarifi
 	return r.e.askUser(ctx, r.role, runID, c)
 }
 
-func (r *runtimeImpl) RaiseObjection(ctx context.Context, runID string, o agent.Objection) (string, error) {
+func (r *runtimeImpl) RaiseObjection(ctx context.Context, runID string, o agent.Objection) (agent.ObjectionDecision, error) {
 	return r.e.raiseObjection(ctx, r.role, runID, o)
 }
 
@@ -145,6 +147,9 @@ func (r *runtimeImpl) ExecuteTool(ctx context.Context, runID string, call tools.
 	if runID == "" {
 		runID = r.runID
 	}
+	if r.resumedRoute && call.Name == "route_message" {
+		return tools.OKResult("本轮已完成路由，直接使用上次的结果。")
+	}
 	res := r.e.executeTool(ctx, r.role, runID, call)
 	if r.role == protocol.RoleChat && call.Name == "route_message" && res.OK {
 		r.routed = true
@@ -176,11 +181,10 @@ func (e *Engine) toolDefs(whitelist []string) []llm.ToolDef {
 		}
 		out = append(out, llm.ToolDef{Name: s.Name, Description: s.Description, Parameters: s.Parameters})
 	}
-	// 已激活的 MCP 工具
-	for _, d := range e.mcpToolDefs(whitelist) {
-		out = append(out, d)
-	}
-	return out
+	// Keep the stable built-in prefix intact when an MCP server is activated.
+	mcp := e.mcpToolDefs(whitelist)
+	slices.SortStableFunc(mcp, func(a, b llm.ToolDef) int { return strings.Compare(a.Name, b.Name) })
+	return append(out, mcp...)
 }
 
 // mcpToolDefs 生成已激活 server 的 mcp__<server>__<tool> 定义。
@@ -228,6 +232,12 @@ func (e *Engine) executeTool(ctx context.Context, role protocol.Role, runID stri
 		return e.executeChatTool(ctx, call.SessionID, call)
 	}
 	start := time.Now()
+	e.emit(protocol.LaneTask, runID, protocol.EvToolCall, map[string]any{"callId": call.ID, "name": call.Name})
+	if ctx.Err() != nil {
+		res := tools.ErrorResult("CANCELLED", "工具已取消", "")
+		e.emitToolResult(runID, call, res, start, 0)
+		return res
+	}
 	spec, known := e.reg.SpecOf(call.Name)
 	isMCP := strings.HasPrefix(call.Name, "mcp__")
 
@@ -291,6 +301,13 @@ func (e *Engine) executeTool(ctx context.Context, role protocol.Role, runID stri
 		}
 	}
 
+	// 审批期间也可能取消，避免放行后继续写文件或启动命令。
+	if ctx.Err() != nil {
+		res := tools.ErrorResult("CANCELLED", "工具已取消", "")
+		e.emitToolResult(runID, call, res, start, 0)
+		return res
+	}
+
 	// 5) 落库 pending（崩溃后标 unknown，不盲目重放）
 	rowID := e.nextID("tc")
 	argsJSON, _ := json.Marshal(call.Args)
@@ -323,7 +340,7 @@ func (e *Engine) emitToolResult(runID string, call tools.Call, res tools.Result,
 
 func subToolAllowed(name string, e *Engine) bool {
 	switch name {
-	case "fs_read", "fs_list", "fs_search", "self_check", "run_parallel":
+	case "fs_read", "fs_list", "fs_search", "self_check", "parallel", "run_parallel":
 		return true
 	}
 	if strings.HasPrefix(name, "mcp__") {

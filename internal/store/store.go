@@ -413,8 +413,22 @@ func (s *Store) UpsertRun(r RunRow) error {
 
 // ListRuns 返回某会话的 Run（创建时间正序）。
 func (s *Store) ListRuns(sessionID string) ([]RunRow, error) {
-	rows, err := s.db.Query(`SELECT id, session_id, goal, state, phase, parent_id, lane, budget_json, transcript_json, inbox_json, error, created_at, updated_at
-		FROM runs WHERE session_id=? ORDER BY created_at`, sessionID)
+	return s.listRuns(sessionID, false)
+}
+
+// ListNetworkRuns avoids loading the entire transcript of every completed
+// task when reopening a session.
+func (s *Store) ListNetworkRuns(sessionID string) ([]RunRow, error) {
+	return s.listRuns(sessionID, true)
+}
+
+func (s *Store) listRuns(sessionID string, networkOnly bool) ([]RunRow, error) {
+	query := `SELECT id, session_id, goal, state, phase, parent_id, lane, budget_json, transcript_json, inbox_json, error, created_at, updated_at
+		FROM runs WHERE session_id=?`
+	if networkOnly {
+		query += " AND state='interrupted' AND error<>''"
+	}
+	rows, err := s.db.Query(query+" ORDER BY created_at", sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -641,7 +655,7 @@ type ObjectionRow struct {
 	ActionHash string
 	Payload    string
 	Status     string // open | resolved
-	Choice     string // accept | override
+	Choice     string // accept | override | custom | warn
 	CreatedAt  string
 }
 
@@ -656,10 +670,11 @@ func (s *Store) AddObjection(o ObjectionRow) error {
 	return err
 }
 
-func (s *Store) ResolveObjection(id, choice string) error {
+func (s *Store) ResolveObjection(id, choice, text string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.db.Exec(`UPDATE objections SET status='resolved', choice=? WHERE id=?`, choice, id)
+	_, err := s.db.Exec(`UPDATE objections SET status='resolved', choice=?,
+		payload_json=CASE WHEN ?='' THEN payload_json ELSE json_set(payload_json, '$.replyText', ?) END WHERE id=?`, choice, text, text, id)
 	return err
 }
 
